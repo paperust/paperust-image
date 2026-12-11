@@ -6,6 +6,7 @@
 #   oracle.sh pages BOOK       dump laid-out pages of a book to out/oracle/pages/<name>/
 #   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books
 #   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
+#   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
 set -euo pipefail
 
@@ -70,12 +71,20 @@ case "${1:-}" in
     "$BUILD/epd/probe_trace" > "$ROOT/testdata/golden/epd/probe.trace"
     echo "probe.trace: $(wc -l < "$ROOT/testdata/golden/epd/probe.trace") lines"
     ;;
+  gfx)
+    cmake -S "$ROOT/tools/oracle/gfx" -B "$BUILD/gfx" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake --build "$BUILD/gfx" --parallel "$JOBS" | tail -2
+    rm -rf "$ROOT/testdata/golden/gfx"
+    mkdir -p "$ROOT/assets/fonts" "$ROOT/testdata/golden/gfx"
+    "$BUILD/gfx/gfx_oracle" fonts "$ROOT/assets/fonts"
+    "$BUILD/gfx/gfx_oracle" text "$ROOT/testdata/golden/gfx"
+    ;;
   cpp-tests)
     make -C "$CPP" test-build
     make -C "$CPP" test-run
     ;;
   *)
-    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
