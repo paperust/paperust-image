@@ -5,6 +5,7 @@
 #   oracle.sh screens          render all UI scenes to out/oracle/screens/<profile>/*.pgm
 #   oracle.sh pages BOOK       dump laid-out pages of a book to out/oracle/pages/<name>/
 #   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books
+#   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
 set -euo pipefail
 
@@ -58,12 +59,19 @@ case "${1:-}" in
       echo "$(basename "$book"): $(grep -c -- '--- Page' "$ROOT/testdata/golden/pages/$(basename "$book").txt") pages"
     done
     ;;
+  epd-trace)
+    mkdir -p "$BUILD/epd" "$ROOT/testdata/golden/epd"
+    g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/src" \
+      "$ROOT/tools/oracle/epd_trace.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X4ProDriver.cpp" -o "$BUILD/epd/epd_trace"
+    "$BUILD/epd/epd_trace" > "$ROOT/testdata/golden/epd/uc8279_x4pro.trace"
+    echo "uc8279_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8279_x4pro.trace") lines"
+    ;;
   cpp-tests)
     make -C "$CPP" test-build
     make -C "$CPP" test-run
     ;;
   *)
-    sed -n '2,9p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,10p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
