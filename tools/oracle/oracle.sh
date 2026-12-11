@@ -65,6 +65,10 @@ case "${1:-}" in
       "$ROOT/tools/oracle/epd_trace.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X4ProDriver.cpp" -o "$BUILD/epd/epd_trace"
     "$BUILD/epd/epd_trace" > "$ROOT/testdata/golden/epd/uc8279_x4pro.trace"
     echo "uc8279_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8279_x4pro.trace") lines"
+    g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/include" \
+      "$ROOT/tools/oracle/probe_trace.cpp" "$CPP/lib/EInkDisplay/src/X3DisplayProbeClassifier.cpp" -o "$BUILD/epd/probe_trace"
+    "$BUILD/epd/probe_trace" > "$ROOT/testdata/golden/epd/probe.trace"
+    echo "probe.trace: $(wc -l < "$ROOT/testdata/golden/epd/probe.trace") lines"
     ;;
   cpp-tests)
     make -C "$CPP" test-build
