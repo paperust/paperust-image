@@ -63,8 +63,11 @@ case "${1:-}" in
   epd-trace)
     mkdir -p "$BUILD/epd" "$ROOT/testdata/golden/epd"
     g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/src" \
-      "$ROOT/tools/oracle/epd_trace.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X4ProDriver.cpp" -o "$BUILD/epd/epd_trace"
+      "$ROOT/tools/oracle/epd_trace.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X4ProDriver.cpp" \
+      "$CPP/lib/EInkDisplay/src/Uc8179X4ProDriver.cpp" -o "$BUILD/epd/epd_trace"
     "$BUILD/epd/epd_trace" > "$ROOT/testdata/golden/epd/uc8279_x4pro.trace"
+    "$BUILD/epd/epd_trace" uc8179 > "$ROOT/testdata/golden/epd/uc8179_x4pro.trace"
+    echo "uc8179_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8179_x4pro.trace") lines"
     echo "uc8279_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8279_x4pro.trace") lines"
     g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/include" \
       "$ROOT/tools/oracle/probe_trace.cpp" "$CPP/lib/EInkDisplay/src/X3DisplayProbeClassifier.cpp" -o "$BUILD/epd/probe_trace"
