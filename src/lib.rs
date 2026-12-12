@@ -5,7 +5,8 @@
 //! progressive JPEG decoding one band at a time (`ProgressiveJpeg`), PNG by rows
 //! (`PngToBmpConverter`, with the `png` crate in place of pngle),
 //! the tone curve and Atkinson dithering tuned to the panel, area-average scaling and the writer
-//! of the 1- and 2-bit BMPs the reader draws. Output matches the C++ converters byte for byte
+//! of the 1- and 2-bit BMPs the reader draws, and the reduction of covers to home-screen
+//! thumbnails (`PackedCoverReducer`). Output matches the C++ converters byte for byte
 //! (`tests/oracle.rs`).
 
 mod bmp;
@@ -14,6 +15,7 @@ mod dither;
 mod jpeg;
 mod progressive;
 mod scale;
+mod thumbnail;
 
 pub use bmp::{BmpError, BmpReader, MAX_HEIGHT, MAX_WIDTH, row_size, write_header};
 pub use convert::{
@@ -29,3 +31,4 @@ pub use progressive::{
     probe as probe_progressive,
 };
 pub use scale::{RowScaler, fit_size};
+pub use thumbnail::{THUMBNAIL_MAX_HEIGHT, THUMBNAIL_MAX_WIDTH, is_packed_cover, reduce_packed_cover, thumbnail_size};

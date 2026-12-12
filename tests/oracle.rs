@@ -97,3 +97,30 @@ fn conversions_match_cpp_byte_for_byte() {
         }
     }
 }
+
+/// The cover reductions of the oracle (`REDUCTIONS` in `tools/oracle/image/main.cpp`).
+const REDUCTIONS: [(&str, i32, i32); 6] = [
+    ("photo24.full.1bit", 77, 50),
+    ("jpeg_gray.1bit", 128, 65),
+    ("jpeg422.1bit", 201, 1),
+    ("png_rgb.1bit", 179, 119),
+    ("jpeg422.1bit", 33, 149),
+    ("photo24.full.1bit", 180, 120),
+];
+
+#[test]
+fn cover_thumbnails_match_cpp_byte_for_byte() {
+    for (source, width, height) in REDUCTIONS {
+        let cover = std::fs::read(testdata(&format!("golden/images/{source}.bmp"))).unwrap();
+        let mut bitmap = paperust_image::BmpReader::new(Cursor::new(cover), false).unwrap();
+        assert!(paperust_image::is_packed_cover(&bitmap, 0, 0), "{source} is a packed cover");
+        let mut actual = Vec::new();
+        paperust_image::reduce_packed_cover(&mut bitmap, &mut actual, width, height, &mut || false).unwrap();
+        let name = format!("{source}.thumb{width}x{height}");
+        let expected = std::fs::read(testdata(&format!("golden/images/{name}.bmp"))).unwrap();
+        assert_eq!(actual.len(), expected.len(), "{name}: size");
+        if let Some(at) = actual.iter().zip(&expected).position(|(a, e)| a != e) {
+            panic!("{name}: first difference at byte {at}: {} instead of {}", actual[at], expected[at]);
+        }
+    }
+}

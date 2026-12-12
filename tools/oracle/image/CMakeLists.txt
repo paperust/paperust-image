@@ -30,6 +30,7 @@ add_executable(image_oracle
   ${ROOT}/lib/GfxRenderer/src/Bitmap.cpp
   ${ROOT}/lib/GfxRenderer/src/BitmapHelpers.cpp
   ${ROOT}/lib/GfxRenderer/src/HomeThumbnail.cpp
+  ${ROOT}/lib/GfxRenderer/src/PackedCoverReducer.cpp
   ${ROOT}/lib/FsHelpers/src/FsHelpers.cpp
   ${ROOT}/lib/EpdFont/src/EpdFont.cpp
   ${ROOT}/lib/EpdFont/src/EpdFontFamily.cpp

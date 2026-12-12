@@ -7,6 +7,7 @@
 #include <Bitmap.h>
 #include <GfxRenderer.h>
 #include <ImageConverter.h>
+#include <PackedCoverReducer.h>
 #include <SDCardManager.h>
 
 #include <cstdio>
@@ -115,6 +116,18 @@ const ImageDraw IMAGE_SCENE[] = {
     {"photo24.bmp", DrawKind::Plain, true, 20, 700, 90, 60},
 };
 
+// Cover reductions to thumbnails (PackedCoverReducer) of 1-bit conversions above: source,
+// width, height. The same list is in paperust-image/tests/oracle.rs.
+struct Reduction {
+  const char* source;
+  int width;
+  int height;
+};
+const Reduction REDUCTIONS[] = {
+    {"photo24.full.1bit", 77, 50}, {"jpeg_gray.1bit", 128, 65}, {"jpeg422.1bit", 201, 1},
+    {"png_rgb.1bit", 179, 119},    {"jpeg422.1bit", 33, 149},   {"photo24.full.1bit", 180, 120},
+};
+
 std::string readFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
   return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
@@ -146,6 +159,24 @@ int renderImages(const std::string& in, const std::string& out) {
     // Register the result for reading, as the converter wrote it to the mock's write store.
     SdMan.registerFile(target, data);
     std::printf("%s.bmp\n", conversion.output);
+  }
+
+  for (const auto& reduction : REDUCTIONS) {
+    FsFile input = SdMan.open((std::string("/") + reduction.source + ".bmp").c_str(), O_RDONLY);
+    Bitmap bitmap(input);
+    const std::string name = std::string(reduction.source) + ".thumb" + std::to_string(reduction.width) + "x" +
+                             std::to_string(reduction.height);
+    FsFile output;
+    if (bitmap.parseHeaders() != BmpReaderError::Ok || !SdMan.openFileForWrite("ORACLE", "/" + name + ".bmp", output) ||
+        home_thumbnail::reducePackedCover(bitmap, output, reduction.width, reduction.height, nullptr) !=
+            home_thumbnail::ReduceResult::Ready) {
+      std::fprintf(stderr, "cannot reduce %s\n", name.c_str());
+      return 1;
+    }
+    output.close();
+    input.close();
+    std::ofstream(out + "/" + name + ".bmp", std::ios::binary) << SdMan.getWrittenData("/" + name + ".bmp");
+    std::printf("%s.bmp\n", name.c_str());
   }
 
   struct Scenario {
