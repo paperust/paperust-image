@@ -1,0 +1,12 @@
+[package]
+name = "paperust-image"
+description = "Images for the e-ink screen: BMP reading and writing, scaling and dithering by rows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

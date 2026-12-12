@@ -1,0 +1,259 @@
+//! Cases of the C++ unit tests `BitmapHelpersTest`, `BitmapIdentityPaletteTest`,
+//! `BitmapRowAccessTest`, `BmpPolarityRoundTripTest` and `BmpConversionTest`.
+
+use std::io::Cursor;
+
+use paperust_image::{
+    BmpError, BmpReader, ConvertConfig, ConvertError, ImageFormat, adjust_pixel, convert_bmp, detect_format,
+    quantize_1bit, quantize_simple, rgb_to_gray,
+};
+
+/// A BMP with a 40-byte info header: `palette` as BGRX entries, `rows` in storage order, each
+/// padded to four bytes. A positive `height` is bottom-up.
+fn bmp(width: i32, height: i32, bpp: u16, palette: &[[u8; 4]], rows: &[Vec<u8>]) -> Vec<u8> {
+    let row_size = (width as usize * usize::from(bpp)).div_ceil(32) * 4;
+    let offset = 54 + palette.len() * 4;
+    let mut data = Vec::new();
+    data.extend_from_slice(b"BM");
+    data.extend_from_slice(&((offset + row_size * rows.len()) as u32).to_le_bytes());
+    data.extend_from_slice(&[0; 4]);
+    data.extend_from_slice(&(offset as u32).to_le_bytes());
+    data.extend_from_slice(&40u32.to_le_bytes());
+    data.extend_from_slice(&width.to_le_bytes());
+    data.extend_from_slice(&height.to_le_bytes());
+    data.extend_from_slice(&1u16.to_le_bytes());
+    data.extend_from_slice(&bpp.to_le_bytes());
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&((row_size * rows.len()) as u32).to_le_bytes());
+    data.extend_from_slice(&2835u32.to_le_bytes());
+    data.extend_from_slice(&2835u32.to_le_bytes());
+    data.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+    data.extend_from_slice(&(palette.len() as u32).to_le_bytes());
+    for entry in palette {
+        data.extend_from_slice(entry);
+    }
+    for row in rows {
+        let mut padded = row.clone();
+        padded.resize(row_size, 0);
+        data.extend_from_slice(&padded);
+    }
+    data
+}
+
+const BLACK_WHITE: [[u8; 4]; 2] = [[0, 0, 0, 0], [0xFF, 0xFF, 0xFF, 0]];
+const FOUR_GRAYS: [[u8; 4]; 4] = [[0, 0, 0, 0], [0x55, 0x55, 0x55, 0], [0xAA, 0xAA, 0xAA, 0], [0xFF, 0xFF, 0xFF, 0]];
+
+fn reader(data: Vec<u8>) -> BmpReader<Cursor<Vec<u8>>> {
+    BmpReader::new(Cursor::new(data), false).expect("headers parse")
+}
+
+#[test]
+fn gray_levels_of_colours() {
+    for ((r, g, b), gray) in [
+        ((0, 0, 0), 0),
+        ((255, 255, 255), 253),
+        ((255, 0, 0), 76),
+        ((0, 255, 0), 149),
+        ((0, 0, 255), 28),
+        ((128, 128, 128), 127),
+        ((100, 0, 0), 30),
+        ((0, 100, 0), 58),
+        ((0, 0, 100), 11),
+    ] {
+        assert_eq!(rgb_to_gray(r, g, b), gray, "({r}, {g}, {b})");
+    }
+    assert_eq!(rgb_to_gray(50, 0, 0) + rgb_to_gray(0, 100, 0) + rgb_to_gray(0, 0, 150), rgb_to_gray(50, 100, 150));
+}
+
+#[test]
+fn quantization_and_tone() {
+    for (gray, level) in
+        [(0, 0), (44, 0), (45, 1), (69, 1), (70, 2), (139, 2), (140, 3), (255, 3), (22, 0), (57, 1), (100, 2), (200, 3)]
+    {
+        assert_eq!(quantize_simple(gray), level, "{gray}");
+    }
+    assert_eq!(adjust_pixel(128), 128);
+    assert_eq!(adjust_pixel(0), 0);
+    assert_eq!(adjust_pixel(255), 255);
+    assert!((0..64).contains(&adjust_pixel(64)), "dark gray becomes darker");
+    assert!((193..=255).contains(&adjust_pixel(192)), "light gray becomes lighter");
+    for (gray, bit) in [(0, 0), (127, 0), (128, 1), (255, 1), (100, 0), (200, 1)] {
+        assert_eq!(quantize_1bit(gray), bit, "{gray}");
+    }
+}
+
+#[test]
+fn identity_palettes() {
+    let two_bit = |palette: &[[u8; 4]]| reader(bmp(4, -1, 2, palette, &[vec![0x1B]])).is_identity_palette();
+    assert!(two_bit(&FOUR_GRAYS), "standard identity palette detected");
+    let mut inverted = FOUR_GRAYS;
+    inverted.reverse();
+    assert!(!two_bit(&inverted), "inverted palette is not identity");
+    assert!(!two_bit(&FOUR_GRAYS[..2]), "fewer than four colours is not identity");
+    let mut coloured = FOUR_GRAYS;
+    coloured[1] = [0x00, 0x00, 0xFF, 0];
+    assert!(!two_bit(&coloured), "a coloured entry is not identity");
+    let mut off = FOUR_GRAYS;
+    off[2] = [0xAB, 0xAB, 0xAB, 0];
+    assert!(!two_bit(&off), "off by one is not identity");
+    let eight_bit = reader(bmp(4, -1, 8, &FOUR_GRAYS, &[vec![0, 1, 2, 3]]));
+    assert!(!eight_bit.is_identity_palette(), "8 bits is not identity");
+}
+
+#[test]
+fn identity_rows_are_copied_and_others_remapped() {
+    // 5 pixels: two bytes of levels, the third byte must stay untouched.
+    let mut identity = reader(bmp(5, -1, 2, &FOUR_GRAYS, &[vec![0b0001_1011, 0b1100_0000]]));
+    let (mut out, mut raw) = ([0xEEu8; 3], [0u8; 4]);
+    identity.read_row(&mut out, &mut raw, 0).unwrap();
+    assert_eq!(out, [0b0001_1011, 0b1100_0000, 0xEE]);
+
+    let mut inverted_palette = FOUR_GRAYS;
+    inverted_palette.reverse();
+    let mut inverted = reader(bmp(4, -1, 2, &inverted_palette, &[vec![0b0001_1011]]));
+    let mut out = [0u8; 1];
+    inverted.read_row(&mut out, &mut raw, 0).unwrap();
+    assert_eq!(out, [0b1110_0100], "the slow path maps every index through the palette");
+}
+
+#[test]
+fn rows_are_read_in_any_order() {
+    let rows: Vec<Vec<u8>> = (0..6).map(|row| vec![row * 10; 3]).collect();
+    let grays: Vec<[u8; 4]> = (0..=255).map(|level| [level, level, level, 0]).collect();
+    let mut bitmap = reader(bmp(3, -6, 8, &grays, &rows));
+    assert!(bitmap.has_complete_pixel_data(), "complete pixel span accepted");
+    let (mut gray, mut raw) = ([0u8; 3], [0u8; 4]);
+    for row in [4, 1, 5, 0, 1] {
+        bitmap.read_gray_row(&mut gray, &mut raw, row).unwrap();
+        assert_eq!(gray, [row as u8 * 10; 3], "row {row}");
+    }
+
+    let mut truncated = bmp(3, -6, 8, &grays, &rows);
+    truncated.truncate(truncated.len() - 2);
+    let mut bitmap = reader(truncated);
+    assert!(!bitmap.has_complete_pixel_data());
+    assert_eq!(bitmap.read_gray_row(&mut gray, &mut raw, 5), Err(BmpError::ShortReadRow));
+}
+
+#[test]
+fn an_unstated_palette_has_every_index() {
+    // `colors used` 0 at 8 bits: 256 palette entries follow the header.
+    let grays: Vec<[u8; 4]> = (0..=255).map(|level| [255 - level, 255 - level, 255 - level, 0]).collect();
+    let mut data = bmp(3, -1, 8, &grays, &[vec![0, 1, 255]]);
+    data[46..50].copy_from_slice(&0u32.to_le_bytes());
+    data[50..54].copy_from_slice(&0u32.to_le_bytes());
+    let mut bitmap = reader(data);
+    let (mut gray, mut raw) = ([0u8; 3], [0u8; 4]);
+    bitmap.read_gray_row(&mut gray, &mut raw, 0).unwrap();
+    assert_eq!(gray, [255, 254, 0]);
+}
+
+#[test]
+fn an_inverted_one_bit_palette_is_read_by_gray_rows_only() {
+    let inverted = [[0xFF, 0xFF, 0xFF, 0], [0, 0, 0, 0]];
+    let mut bitmap = reader(bmp(8, -1, 1, &inverted, &[vec![0x80]]));
+    let (mut gray, mut raw) = ([0u8; 8], [0u8; 4]);
+    bitmap.read_gray_row(&mut gray, &mut raw, 0).unwrap();
+    assert_eq!((gray[0], gray[1]), (0, 255), "gray rows follow the palette");
+    let mut levels = [0u8; 2];
+    bitmap.read_row(&mut levels, &mut raw, 0).unwrap();
+    assert_eq!(levels, [0b1100_0000, 0], "panel rows read a set bit as white, as in C++");
+}
+
+#[test]
+fn one_bit_polarity_follows_the_palette() {
+    // Bottom-up, 16 pixels: top row 0x80 0x00, bottom row 0x7F 0x00.
+    let mut bitmap = reader(bmp(16, 2, 1, &BLACK_WHITE, &[vec![0x7F, 0], vec![0x80, 0]]));
+    assert_eq!((bitmap.bpp(), bitmap.width(), bitmap.height()), (1, 16, 2));
+    let (mut gray, mut raw) = ([0u8; 16], [0u8; 4]);
+    bitmap.read_gray_row(&mut gray, &mut raw, 0).unwrap();
+    assert_eq!((gray[0], gray[1], gray[15]), (255, 0, 0));
+    bitmap.read_gray_row(&mut gray, &mut raw, 1).unwrap();
+    assert_eq!((gray[0], gray[1], gray[7], gray[8]), (0, 255, 255, 0));
+}
+
+#[test]
+fn bad_headers_are_refused() {
+    let good = bmp(4, -1, 24, &[], &[vec![0; 12]]);
+    let patched = |offset: usize, bytes: &[u8]| {
+        let mut data = good.clone();
+        data[offset..offset + bytes.len()].copy_from_slice(bytes);
+        BmpReader::new(Cursor::new(data), false).err()
+    };
+    assert_eq!(patched(0, b"XM"), Some(BmpError::NotBmp));
+    assert_eq!(patched(14, &12u32.to_le_bytes()), Some(BmpError::DibTooSmall));
+    assert_eq!(patched(26, &2u16.to_le_bytes()), Some(BmpError::BadPlanes));
+    assert_eq!(patched(28, &16u16.to_le_bytes()), Some(BmpError::UnsupportedBpp));
+    assert_eq!(patched(30, &1u32.to_le_bytes()), Some(BmpError::UnsupportedCompression));
+    assert_eq!(patched(46, &300u32.to_le_bytes()), Some(BmpError::PaletteTooLarge));
+    assert_eq!(patched(46, &3u32.to_le_bytes()), Some(BmpError::InvalidData), "the palette overlaps the pixels");
+    assert_eq!(patched(18, &0u32.to_le_bytes()), Some(BmpError::BadDimensions));
+    assert_eq!(patched(22, &i32::MIN.to_le_bytes()), Some(BmpError::BadDimensions));
+    assert_eq!(patched(18, &4000u32.to_le_bytes()), Some(BmpError::ImageTooLarge));
+    assert_eq!(patched(10, &9999u32.to_le_bytes()), Some(BmpError::InvalidData));
+    assert!(BmpReader::new(Cursor::new(vec![b'B', b'M']), false).is_err());
+}
+
+/// 24-bit horizontal gradient, stored top-down or bottom-up (the C++ test's orientation).
+fn gradient(width: i32, height: i32, top_down: bool) -> Vec<u8> {
+    let rows: Vec<Vec<u8>> =
+        (0..height).map(|_| (0..width).flat_map(|x| [((x * 255) / (width - 1).max(1)) as u8; 3]).collect()).collect();
+    bmp(width, if top_down { -height } else { height }, 24, &[], &rows)
+}
+
+fn convert(source: &[u8], max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, ConvertError> {
+    let mut out = Vec::new();
+    let config = ConvertConfig { max_width, max_height, one_bit };
+    convert_bmp(Cursor::new(source), &mut out, &config, &mut || false)?;
+    Ok(out)
+}
+
+fn canonical(out: &[u8], width: i32, height: i32, bpp: u16) -> bool {
+    let Ok(bitmap) = BmpReader::new(Cursor::new(out), false) else { return false };
+    bitmap.has_complete_pixel_data()
+        && bitmap.bpp() == bpp
+        && bitmap.is_top_down()
+        && (bitmap.width(), bitmap.height()) == (width, height)
+}
+
+#[test]
+fn conversion_gives_canonical_bmps() {
+    let out = convert(&gradient(32, 16, false), 0, 0, true).unwrap();
+    assert!(canonical(&out, 32, 16, 1), "24-bit bottom-up becomes 1-bit top-down");
+    assert_eq!(
+        convert(&gradient(32, 16, true), 0, 0, true).unwrap(),
+        convert(&gradient(32, 16, false), 0, 0, true).unwrap(),
+        "storage order does not change the output"
+    );
+
+    // A 1-bit top-down checkerboard in the converter's own format passes through unchanged.
+    let checker: Vec<Vec<u8>> = (0..10).map(|y| vec![if y % 2 == 0 { 0x55 } else { 0xAA }; 3]).collect();
+    let source = bmp(24, -10, 1, &BLACK_WHITE, &checker);
+    assert_eq!(convert(&source, 0, 0, true).unwrap(), source, "1-bit passthrough keeps every byte");
+
+    let palette8 = [[0, 0, 0, 0], [0xFF, 0xFF, 0xFF, 0]];
+    let rows: Vec<Vec<u8>> = (0..8).map(|y| (0..16).map(|x| ((x ^ y) & 1) as u8).collect()).collect();
+    assert!(canonical(&convert(&bmp(16, 8, 8, &palette8, &rows), 0, 0, true).unwrap(), 16, 8, 1));
+
+    assert!(canonical(&convert(&gradient(100, 50, true), 50, 25, true).unwrap(), 50, 25, 1), "scaled to fit");
+    assert!(canonical(&convert(&gradient(100, 50, true), 0, 0, false).unwrap(), 100, 50, 2), "2-bit output");
+}
+
+#[test]
+fn conversion_stops_on_request_and_on_damage() {
+    let source = gradient(32, 16, true);
+    let mut out = Vec::new();
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true };
+    assert!(matches!(convert_bmp(Cursor::new(&source), &mut out, &config, &mut || true), Err(ConvertError::Aborted)));
+    let truncated = &source[..source.len() - 10];
+    assert!(matches!(convert(truncated, 0, 0, true), Err(ConvertError::Bmp(BmpError::ShortReadRow))));
+}
+
+#[test]
+fn formats_by_signature() {
+    assert_eq!(detect_format(&[0xFF, 0xD8, 0xFF]), Some(ImageFormat::Jpeg));
+    assert_eq!(detect_format(b"\x89PNG\r\n\x1a\n...."), Some(ImageFormat::Png));
+    assert_eq!(detect_format(b"BM...."), Some(ImageFormat::Bmp));
+    assert_eq!(detect_format(b"GIF89a"), None);
+    assert_eq!(detect_format(b""), None);
+}
