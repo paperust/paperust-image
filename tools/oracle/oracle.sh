@@ -7,7 +7,7 @@
 #   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books
 #   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
 #   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
-#   oracle.sh images           convert and draw testdata/images with the C++ code -> testdata/golden/images
+#   oracle.sh images           convert (BMP, JPEG) and draw testdata/images with C++ -> testdata/golden/images
 #   oracle.sh hyphen           export hyphenation tries to assets/hyphenation and reference breaks
 #   oracle.sh text             reference results of text helpers (NFC) -> testdata/golden/text
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
@@ -89,11 +89,11 @@ case "${1:-}" in
     "$BUILD/gfx/gfx_oracle" text "$ROOT/testdata/golden/gfx"
     ;;
   images)
-    cmake -S "$ROOT/tools/oracle/gfx" -B "$BUILD/gfx" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
-    cmake --build "$BUILD/gfx" --parallel "$JOBS" | tail -2
+    cmake -S "$ROOT/tools/oracle/image" -B "$BUILD/image" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake --build "$BUILD/image" --parallel "$JOBS" | tail -2
     rm -rf "$ROOT/testdata/golden/images"
     mkdir -p "$ROOT/testdata/golden/images"
-    "$BUILD/gfx/gfx_oracle" images "$ROOT/testdata/images" "$ROOT/testdata/golden/images"
+    "$BUILD/image/image_oracle" "$ROOT/testdata/images" "$ROOT/testdata/golden/images"
     ;;
   hyphen)
     mkdir -p "$BUILD/hyphen" "$ROOT/assets/hyphenation" "$ROOT/testdata/golden/hyphen"

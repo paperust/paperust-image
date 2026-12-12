@@ -6,6 +6,11 @@ Three BMPs that cover the reader's input paths: 24-bit colour stored bottom-up, 
 (dithering), hard edges and fine detail (scaling) and saturated colours (the gray formula).
 `just oracle images` converts and draws them with the C++ code; tests/oracle.rs in
 paperust-image and paperust-gfx compare the Rust output with that.
+
+The JPEGs cover the decoder: every chroma sampling Pillow writes (4:4:4, 4:2:2, 4:2:0) at sizes
+that are no multiple of the MCU, grayscale, a large EXIF segment, restart markers, and damaged
+files (cut short, corrupted, too wide, progressive). The BMPs are byte-stable anywhere; the
+JPEGs depend on the libjpeg in Pillow, which is why they are committed rather than regenerated.
 """
 
 import hashlib
@@ -83,6 +88,39 @@ def bmp(width, height, bpp, rows, palette=b"", top_down=False):
     return header + info + palette + pixels
 
 
+def write_jpegs(out):
+    from io import BytesIO
+
+    from PIL import Image
+
+    def image(width, height, pixel, mode="RGB"):
+        picture = Image.new(mode, (width, height))
+        picture.putdata([pixel(x, y, width, height) for y in range(height) for x in range(width)])
+        return picture
+
+    def jpeg(picture, **options):
+        buffer = BytesIO()
+        picture.save(buffer, "JPEG", quality=88, **options)
+        return buffer.getvalue()
+
+    photo_odd = image(203, 157, photo)
+    (out / "jpeg444.jpg").write_bytes(jpeg(image(200, 150, photo), subsampling=0))
+    (out / "jpeg422.jpg").write_bytes(jpeg(image(201, 149, colours), subsampling=1))
+    jpeg420 = jpeg(photo_odd, subsampling=2)
+    (out / "jpeg420.jpg").write_bytes(jpeg420)
+    (out / "jpeg_gray.jpg").write_bytes(jpeg(image(257, 131, gray_pattern, "L")))
+    exif = b"Exif\0\0" + bytes(range(256)) * 60
+    (out / "jpeg_exif.jpg").write_bytes(jpeg(photo_odd, subsampling=2, exif=exif))
+    (out / "jpeg_restart.jpg").write_bytes(jpeg(photo_odd, subsampling=2, restart_marker_blocks=3))
+    (out / "jpeg_truncated.jpg").write_bytes(jpeg420[: len(jpeg420) * 2 // 3])
+    corrupt = bytearray(jpeg420)
+    for offset in range(len(corrupt) // 2, len(corrupt) // 2 + 40, 3):
+        corrupt[offset] ^= 0x5A
+    (out / "jpeg_corrupt.jpg").write_bytes(bytes(corrupt))
+    (out / "jpeg_too_wide.jpg").write_bytes(jpeg(Image.new("L", (2100, 8), 128)))
+    (out / "jpeg_progressive.jpg").write_bytes(jpeg(photo_odd, progressive=True))
+
+
 def main():
     out = (
         Path(sys.argv[1])
@@ -108,6 +146,8 @@ def main():
         for y in range(h)
     ]
     (out / "rgba32.bmp").write_bytes(bmp(w, h, 32, rows))
+
+    write_jpegs(out)
 
     for path in sorted(out.iterdir()):
         print(f"{path.name}: {path.stat().st_size} bytes")

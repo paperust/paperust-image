@@ -257,3 +257,79 @@ fn formats_by_signature() {
     assert_eq!(detect_format(b"GIF89a"), None);
     assert_eq!(detect_format(b""), None);
 }
+
+#[test]
+fn fitted_sizes_of_jpeg_scaling() {
+    // `JpegToBmpConverterTest`: everything fits 480 x 800, keeping the proportions.
+    for ((width, height), expected) in [
+        ((800, 400), (480, 240)),
+        ((400, 900), (355, 800)),
+        ((600, 600), (480, 480)),
+        ((200, 300), (200, 300)),
+        ((1200, 200), (480, 80)),
+        ((200, 1600), (100, 800)),
+        ((480, 800), (480, 800)),
+        ((480, 600), (480, 600)),
+        ((600, 800), (480, 640)),
+        ((480, 1000), (384, 800)),
+        ((960, 1600), (480, 800)),
+        ((800, 300), (480, 180)),
+        ((300, 1000), (240, 800)),
+    ] {
+        assert_eq!(paperust_image::fit_size(width, height, 480, 800), expected, "{width}x{height}");
+    }
+    assert_eq!(paperust_image::fit_size(10, 10, 2, 2), (2, 2));
+    assert_eq!(paperust_image::fit_size(1000, 1000, 1, 1), (1, 1));
+    assert_eq!(paperust_image::fit_size(1000, 1000, 0, 0), (1000, 1000), "a zero limit keeps the size");
+    let (width, height) = paperust_image::fit_size(1920, 1080, 480, 800);
+    assert!((width as f32 / height as f32 - 1920.0 / 1080.0).abs() < 0.01);
+}
+
+fn image(name: &str) -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/images/").to_string() + name).unwrap()
+}
+
+#[test]
+fn small_jpegs_keep_their_size_and_every_row() {
+    // `JpegThumbnailCancellationTest`: a JPEG smaller than the limits is not upscaled.
+    let mut out = Vec::new();
+    let config = ConvertConfig { max_width: 1000, max_height: 1000, one_bit: true };
+    paperust_image::convert_image(Cursor::new(image("jpeg_gray.jpg")), &mut out, &config, &mut || false).unwrap();
+    assert_eq!(u16::from_le_bytes([out[28], out[29]]), 1, "1-bit output");
+    assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 257);
+    assert_eq!(i32::from_le_bytes(out[22..26].try_into().unwrap()), -131, "top-down at native height");
+    assert_eq!(out.len(), 62 + paperust_image::row_size(257, 1) * 131, "every declared row");
+}
+
+#[test]
+fn jpeg_conversion_stops_on_request_and_refuses_what_it_cannot_read() {
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false };
+    let convert = |name: &str, abort_after: usize| {
+        let mut calls = 0;
+        paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || {
+            calls += 1;
+            calls > abort_after
+        })
+    };
+    assert!(matches!(convert("jpeg420.jpg", 0), Err(ConvertError::Aborted)), "cancelled before decoding");
+    assert!(matches!(convert("jpeg420.jpg", 3), Err(ConvertError::Aborted)), "cancelled while decoding");
+    assert!(convert("jpeg420.jpg", usize::MAX).is_ok());
+    assert!(matches!(convert("jpeg_progressive.jpg", usize::MAX), Err(ConvertError::Unsupported)));
+    assert!(matches!(convert("jpeg_too_wide.jpg", usize::MAX), Err(ConvertError::TooLarge)));
+    assert!(matches!(convert("jpeg_corrupt.jpg", usize::MAX), Err(ConvertError::Jpeg(_))));
+    let not_an_image =
+        paperust_image::convert_image(Cursor::new(b"GIF89a".to_vec()), &mut Vec::new(), &config, &mut || false);
+    assert!(matches!(not_an_image, Err(ConvertError::Unsupported)));
+}
+
+#[test]
+fn the_decoder_reports_the_frame() {
+    let decoder = paperust_image::JpegDecoder::new(Cursor::new(image("jpeg420.jpg"))).unwrap();
+    let info = decoder.info();
+    assert_eq!((info.width, info.height, info.components), (203, 157, 3));
+    assert_eq!((info.mcu_width, info.mcu_height, info.mcus_per_row, info.mcus_per_col), (16, 16, 13, 10));
+    assert_eq!(info.scan_type, paperust_image::ScanType::YH2V2);
+    let gray = paperust_image::JpegDecoder::new(Cursor::new(image("jpeg_gray.jpg"))).unwrap().info();
+    assert_eq!((gray.scan_type, gray.mcu_width, gray.mcus_per_row), (paperust_image::ScanType::Grayscale, 8, 33));
+    assert!(paperust_image::JpegDecoder::new(Cursor::new(b"not a jpeg".to_vec())).is_err());
+}

@@ -1,11 +1,18 @@
 //! Conversion of an image into the 1- or 2-bit BMP the reader draws (`ImageConverter` of the
 //! C++ firmware): rows are read, scaled to fit, toned, dithered and written one at a time.
 
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, row_size, write_header};
 use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel};
+use crate::jpeg::{JpegDecoder, JpegError};
 use crate::scale::RowScaler;
+
+/// Largest JPEG converted, as in C++.
+const MAX_JPEG_WIDTH: u16 = 2048;
+const MAX_JPEG_HEIGHT: u16 = 3072;
+/// Bytes of one row of MCUs of luma; with the width limit it is never reached by a valid file.
+const MAX_MCU_ROW_BYTES: usize = 65536;
 
 /// The kind of an image file, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +49,12 @@ pub struct ConvertConfig {
 pub enum ConvertError {
     /// The input cannot be read as an image.
     Bmp(BmpError),
+    Jpeg(JpegError),
+    /// A format or an encoding the converter does not handle: PNG for now, progressive and
+    /// arithmetic-coded JPEG.
+    Unsupported,
+    /// Larger than the converter accepts.
+    TooLarge,
     /// Writing the output failed.
     Io(io::Error),
     /// `should_abort` asked to stop.
@@ -51,6 +64,12 @@ pub enum ConvertError {
 impl From<BmpError> for ConvertError {
     fn from(error: BmpError) -> Self {
         ConvertError::Bmp(error)
+    }
+}
+
+impl From<JpegError> for ConvertError {
+    fn from(error: JpegError) -> Self {
+        ConvertError::Jpeg(error)
     }
 }
 
@@ -139,4 +158,148 @@ pub fn convert_bmp<R: Read + Seek, W: Write>(
         }
     }
     Ok(())
+}
+
+/// Whether the first frame marker of a JPEG is progressive or arithmetic-coded, which the
+/// baseline decoder cannot read. Segments are skipped by their lengths; a damaged file ends the
+/// scan with "no". The position of `input` is kept.
+pub fn is_progressive_or_arithmetic<R: Read + Seek>(input: &mut R) -> io::Result<bool> {
+    let start = input.stream_position()?;
+    let size = input.seek(SeekFrom::End(0))?;
+    input.seek(SeekFrom::Start(0))?;
+    let mut byte = [0u8; 1];
+    let mut next = |input: &mut R| -> io::Result<Option<u8>> {
+        if input.stream_position()? >= size {
+            return Ok(None);
+        }
+        input.read_exact(&mut byte)?;
+        Ok(Some(byte[0]))
+    };
+    let mut found = false;
+    while let Some(c) = next(input)? {
+        if c != 0xFF {
+            continue;
+        }
+        let Some(mut marker) = next(input)? else { break };
+        while marker == 0xFF {
+            match next(input)? {
+                Some(c) => marker = c,
+                None => break,
+            }
+        }
+        if marker == 0xFF {
+            break;
+        }
+        match marker {
+            0xC2 | 0xC9 | 0xCA => {
+                found = true;
+                break;
+            }
+            0xC0 | 0xC1 => break,
+            // Markers without a length.
+            0xD8 | 0xD9 | 0x01 | 0xD0..=0xD7 => {}
+            _ => {
+                let (Some(high), Some(low)) = (next(input)?, next(input)?) else { break };
+                let length = u64::from(u16::from_be_bytes([high, low]));
+                let position = input.stream_position()?;
+                if length < 2 || length - 2 > size - position {
+                    break;
+                }
+                input.seek(SeekFrom::Start(position + length - 2))?;
+            }
+        }
+    }
+    input.seek(SeekFrom::Start(start))?;
+    Ok(found)
+}
+
+/// Converts a baseline JPEG into a top-down 1- or 2-bit BMP that fits the configured size, as
+/// `JpegToBmpConverter` does: luma only, one row of MCUs at a time (at most 64 KiB), then the
+/// same scaling, tone curve and dithering as every image.
+pub fn convert_jpeg<R: Read + Seek, W: Write>(
+    mut input: R,
+    out: &mut W,
+    config: &ConvertConfig,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    if is_progressive_or_arithmetic(&mut input)? {
+        return Err(ConvertError::Unsupported);
+    }
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    let mut decoder = JpegDecoder::new(input)?;
+    let info = decoder.info();
+    if info.width > MAX_JPEG_WIDTH || info.height > MAX_JPEG_HEIGHT {
+        return Err(ConvertError::TooLarge);
+    }
+    let (width, height) = (usize::from(info.width), usize::from(info.height));
+    let (mcu_width, mcu_height) = (usize::from(info.mcu_width), usize::from(info.mcu_height));
+    if width * mcu_height > MAX_MCU_ROW_BYTES {
+        return Err(ConvertError::TooLarge);
+    }
+
+    let mut scaler = RowScaler::new(i32::from(info.width), i32::from(info.height), config.max_width, config.max_height)
+        .ok_or(ConvertError::TooLarge)?;
+    let mut encoder = RowEncoder::new(out, scaler.out_width(), scaler.out_height(), config.one_bit)?;
+    let mut rows = vec![0u8; width * mcu_height];
+    let blocks_per_row = mcu_width / 8;
+    let mut written = Ok(());
+    for mcu_y in 0..usize::from(info.mcus_per_col) {
+        if should_abort() {
+            return Err(ConvertError::Aborted);
+        }
+        rows.fill(0);
+        for mcu_x in 0..usize::from(info.mcus_per_row) {
+            decoder.decode_mcu()?;
+            let luma = decoder.mcu_luma();
+            for block_y in 0..mcu_height {
+                for block_x in 0..mcu_width {
+                    let x = mcu_x * mcu_width + block_x;
+                    if x >= width {
+                        continue;
+                    }
+                    // C++ numbers blocks row by row, but picojpeg stores the lower block of a
+                    // 4:4:0 MCU at 128, not 64: those images get black lower halves of MCUs in
+                    // C++, and here too until the owner decides otherwise.
+                    let block = (block_y / 8) * blocks_per_row + block_x / 8;
+                    rows[block_y * width + x] = luma[block * 64 + (block_y % 8) * 8 + block_x % 8];
+                }
+            }
+            if mcu_x & 3 == 3 && should_abort() {
+                return Err(ConvertError::Aborted);
+            }
+        }
+        for row in rows.chunks_exact(width).take(height.saturating_sub(mcu_y * mcu_height)) {
+            // After the last output row the scaler takes no more; that is not an error.
+            scaler.accumulate(row, &mut |mean| {
+                written = encoder.write_row(out, mean);
+                written.is_ok()
+            });
+            std::mem::replace(&mut written, Ok(()))?;
+        }
+    }
+    // As in C++, a request that came during the last rows still fails the conversion.
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    Ok(())
+}
+
+/// Converts an image of any supported format, recognised by its first bytes, into the BMP the
+/// reader draws.
+pub fn convert_image<R: Read + Seek, W: Write>(
+    mut input: R,
+    out: &mut W,
+    config: &ConvertConfig,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    let mut head = [0u8; 8];
+    let count = input.read(&mut head)?;
+    input.seek(SeekFrom::Start(0))?;
+    match detect_format(&head[..count]) {
+        Some(ImageFormat::Bmp) => convert_bmp(input, out, config, should_abort),
+        Some(ImageFormat::Jpeg) => convert_jpeg(input, out, config, should_abort),
+        Some(ImageFormat::Png) | None => Err(ConvertError::Unsupported),
+    }
 }
