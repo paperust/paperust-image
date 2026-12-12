@@ -7,6 +7,8 @@
 #   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books
 #   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
 #   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
+#   oracle.sh hyphen           export hyphenation tries to assets/hyphenation and reference breaks
+#   oracle.sh text             reference results of text helpers (NFC) -> testdata/golden/text
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
 set -euo pipefail
 
@@ -52,6 +54,9 @@ case "${1:-}" in
     rm -rf "$ROOT/testdata/golden/pages"
     mkdir -p "$ROOT/testdata/golden/pages"
     for book in "$ROOT"/testdata/books/*; do
+      # The C++ reader-test tool has no support for zipped FB2; the Rust tests compare the
+      # zipped book with the plain one.
+      case "$book" in *.zip) continue ;; esac
       cache="$(mktemp -d)"
       # The cache path differs per run and per host; keep only the layout.
       "$BUILD/reader-test/reader-test" --dump "$book" "$cache" 2>/dev/null \
@@ -82,12 +87,30 @@ case "${1:-}" in
     "$BUILD/gfx/gfx_oracle" fonts "$ROOT/assets/fonts"
     "$BUILD/gfx/gfx_oracle" text "$ROOT/testdata/golden/gfx"
     ;;
+  hyphen)
+    mkdir -p "$BUILD/hyphen" "$ROOT/assets/hyphenation" "$ROOT/testdata/golden/hyphen"
+    H="$CPP/lib/Hyphenation/src"
+    g++ -std=c++20 -O1 -I"$H" -I"$CPP/lib/Utf8/src" "$ROOT/tools/oracle/hyphen/main.cpp" "$H/Hyphenation.cpp" \
+      "$H/Hyphenator.cpp" "$H/HyphenationCommon.cpp" "$H/LiangHyphenation.cpp" "$H/LanguageRegistry.cpp" \
+      "$CPP/lib/Utf8/src/Utf8.cpp" -o "$BUILD/hyphen/hyphen_oracle"
+    "$BUILD/hyphen/hyphen_oracle" tries "$ROOT/assets/hyphenation"
+    "$BUILD/hyphen/hyphen_oracle" breaks "$ROOT/testdata/hyphen/words.txt" > "$ROOT/testdata/golden/hyphen/breaks.txt"
+    echo "breaks.txt: $(wc -l < "$ROOT/testdata/golden/hyphen/breaks.txt") lines"
+    ;;
+  text)
+    mkdir -p "$BUILD/text" "$ROOT/testdata/golden/text"
+    g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/Utf8/src" -I"$CPP/test/mocks" -include Arduino.h \
+      "$ROOT/tools/oracle/text/main.cpp" "$CPP/lib/Utf8/src/Utf8Nfc.cpp" "$CPP/test/mocks/platform_stubs.cpp" \
+      -o "$BUILD/text/text_oracle"
+    "$BUILD/text/text_oracle" nfc "$ROOT/testdata/text/nfc_cases.bin" > "$ROOT/testdata/golden/text/nfc.txt"
+    echo "nfc.txt: $(wc -l < "$ROOT/testdata/golden/text/nfc.txt") lines"
+    ;;
   cpp-tests)
     make -C "$CPP" test-build
     make -C "$CPP" test-run
     ;;
   *)
-    sed -n '2,11p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac
