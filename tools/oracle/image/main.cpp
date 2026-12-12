@@ -59,13 +59,32 @@ const Conversion CONVERSIONS[] = {
     {"jpeg_progressive_restart", "jpeg_progressive_restart.2bit", 150, 100, false},
     {"jpeg_progressive_small", "jpeg_progressive_small.2bit", 100, 100, false},
     {"jpeg_progressive_truncated", "jpeg_progressive_truncated.2bit", 150, 100, false},
+    {"png_gray8", "png_gray8.2bit", 0, 0, false},
+    {"png_gray8", "png_gray8.1bit", 100, 60, true},
+    {"png_gray1", "png_gray1.2bit", 0, 0, false},
+    {"png_gray4", "png_gray4.2bit", 100, 100, false},
+    {"png_gray16", "png_gray16.2bit", 0, 0, false},
+    {"png_rgb", "png_rgb.2bit", 150, 100, false},
+    {"png_rgb", "png_rgb.1bit", 0, 0, true},
+    {"png_rgba", "png_rgba.2bit", 0, 0, false},
+    {"png_gray_alpha", "png_gray_alpha.2bit", 0, 0, false},
+    {"png_palette", "png_palette.2bit", 0, 0, false},
+    {"png_palette", "png_palette.1bit", 90, 90, true},
+    {"png_gray_trns", "png_gray_trns.2bit", 0, 0, false},
+    {"png_rgb_trns", "png_rgb_trns.2bit", 0, 0, false},
+    {"png_interlaced", "png_interlaced.2bit", 0, 0, false},
+    {"png_truncated", "png_truncated.2bit", 0, 0, false},
+    {"png_too_wide", "png_too_wide.2bit", 0, 0, false},
 };
 const char* const INPUTS[] = {"photo24.bmp",     "palette8.bmp",       "rgba32.bmp",        "jpeg444.jpg",
                               "jpeg422.jpg",     "jpeg420.jpg",        "jpeg_gray.jpg",     "jpeg_exif.jpg",
                               "jpeg_restart.jpg", "jpeg_truncated.jpg", "jpeg_corrupt.jpg", "jpeg_too_wide.jpg",
                               "jpeg_progressive.jpg", "jpeg_progressive444.jpg", "jpeg_progressive422.jpg",
                               "jpeg_progressive_gray.jpg", "jpeg_progressive_restart.jpg",
-                              "jpeg_progressive_small.jpg", "jpeg_progressive_truncated.jpg"};
+                              "jpeg_progressive_small.jpg", "jpeg_progressive_truncated.jpg",
+                              "png_gray8.png", "png_gray1.png", "png_gray4.png", "png_gray16.png", "png_rgb.png",
+                              "png_rgba.png", "png_gray_alpha.png", "png_palette.png", "png_gray_trns.png",
+                              "png_rgb_trns.png", "png_interlaced.png", "png_truncated.png", "png_too_wide.png"};
 
 const char* inputFile(const char* name) {
   for (const char* input : INPUTS) {

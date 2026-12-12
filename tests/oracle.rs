@@ -15,7 +15,7 @@ fn testdata(path: &str) -> PathBuf {
 
 /// The conversions of the oracle (`CONVERSIONS` in `tools/oracle/image/main.cpp`): input,
 /// output, maximum width and height, one bit.
-const CONVERSIONS: [(&str, &str, i32, i32, bool); 31] = [
+const CONVERSIONS: [(&str, &str, i32, i32, bool); 47] = [
     ("photo24.bmp", "photo24.1bit", 150, 100, true),
     ("photo24.bmp", "photo24.2bit", 150, 100, false),
     ("palette8.bmp", "palette8.1bit", 150, 100, true),
@@ -47,7 +47,28 @@ const CONVERSIONS: [(&str, &str, i32, i32, bool); 31] = [
     ("jpeg_progressive_restart.jpg", "jpeg_progressive_restart.2bit", 150, 100, false),
     ("jpeg_progressive_small.jpg", "jpeg_progressive_small.2bit", 100, 100, false),
     ("jpeg_progressive_truncated.jpg", "jpeg_progressive_truncated.2bit", 150, 100, false),
+    ("png_gray8.png", "png_gray8.2bit", 0, 0, false),
+    ("png_gray8.png", "png_gray8.1bit", 100, 60, true),
+    ("png_gray1.png", "png_gray1.2bit", 0, 0, false),
+    ("png_gray4.png", "png_gray4.2bit", 100, 100, false),
+    ("png_gray16.png", "png_gray16.2bit", 0, 0, false),
+    ("png_rgb.png", "png_rgb.2bit", 150, 100, false),
+    ("png_rgb.png", "png_rgb.1bit", 0, 0, true),
+    ("png_rgba.png", "png_rgba.2bit", 0, 0, false),
+    ("png_gray_alpha.png", "png_gray_alpha.2bit", 0, 0, false),
+    ("png_palette.png", "png_palette.2bit", 0, 0, false),
+    ("png_palette.png", "png_palette.1bit", 90, 90, true),
+    ("png_gray_trns.png", "png_gray_trns.2bit", 0, 0, false),
+    ("png_rgb_trns.png", "png_rgb_trns.2bit", 0, 0, false),
+    ("png_interlaced.png", "png_interlaced.2bit", 0, 0, false),
+    ("png_truncated.png", "png_truncated.2bit", 0, 0, false),
+    ("png_too_wide.png", "png_too_wide.2bit", 0, 0, false),
 ];
+
+/// Conversions where the port refuses what C++ converts, on purpose: C++ treats each Adam7
+/// pass of an interlaced PNG as rows and writes them with stale row memory, so its output is
+/// garbage; the port says "unsupported" instead.
+const REFUSED_ON_PURPOSE: [&str; 1] = ["png_interlaced.2bit"];
 
 #[test]
 fn conversions_match_cpp_byte_for_byte() {
@@ -60,6 +81,10 @@ fn conversions_match_cpp_byte_for_byte() {
         let mut actual = Vec::new();
         let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
         let result = convert_image(Cursor::new(source), &mut actual, &config, &mut || false);
+        if REFUSED_ON_PURPOSE.contains(&output) {
+            assert!(matches!(result, Err(paperust_image::ConvertError::Unsupported)), "{output}: {result:?}");
+            continue;
+        }
         if outcome == "failed" {
             assert!(result.is_err(), "{output}: C++ refused it, Rust converted it");
             continue;

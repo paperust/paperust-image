@@ -1,8 +1,15 @@
-# Host build of the C++ image converters (BMP and baseline JPEG) and GfxRenderer's bitmap
+# Host build of the C++ image converters (BMP, JPEG, PNG) and GfxRenderer's bitmap
 # drawing, used as the reference for paperust-image and paperust-gfx. Configure with
 # -DROOT=<papyrix-reader>.
 cmake_minimum_required(VERSION 3.16)
 project(paperust_image_oracle CXX C)
+
+# pngle as the C++ tests pin it (the firmware's pngle 1.0.2).
+include(FetchContent)
+FetchContent_Declare(pngle
+  URL https://codeload.github.com/kikuchan/pngle/tar.gz/745944757fc3f7c75cc65bdd197ef20aa30ad72a
+  URL_HASH SHA256=3c0e6c5a4b70b6e207e7aa2a953caeb4d1360179ed6dbab2a295dca6af8e1b37)
+FetchContent_Populate(pngle)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -15,6 +22,9 @@ add_executable(image_oracle
   ${ROOT}/lib/picojpeg/src/picojpeg.c
   ${ROOT}/lib/ProgressiveJpeg/src/ProgressiveJpeg.cpp
   ${ROOT}/lib/ImageConverter/src/ProgressiveJpegImageConverter.cpp
+  ${ROOT}/lib/PngToBmpConverter/src/PngToBmpConverter.cpp
+  ${pngle_SOURCE_DIR}/src/pngle.c
+  ${pngle_SOURCE_DIR}/src/miniz.c
   ${ROOT}/tools/screens/Host.cpp
   ${ROOT}/lib/GfxRenderer/src/GfxRenderer.cpp
   ${ROOT}/lib/GfxRenderer/src/Bitmap.cpp
@@ -39,9 +49,8 @@ add_executable(image_oracle
 )
 # The X4 Pro target: it has progressive JPEG (the C3 boards do not).
 target_compile_definitions(image_oracle PRIVATE TEST_BUILD PAPYRIX_TARGET_X4PRO=1 PAPYRIX_VERSION="host-oracle")
-# PNG comes from a mock until it is ported; everything else is the firmware's own code.
-target_include_directories(image_oracle BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mocks)
 target_include_directories(image_oracle PRIVATE
+  ${pngle_SOURCE_DIR}/src
   ${ROOT}/tools/screens
   ${ROOT}/lib/GfxRenderer/src
   ${ROOT}/lib/EpdFont/src

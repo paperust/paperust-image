@@ -131,6 +131,68 @@ def write_jpegs(out):
     (out / "jpeg_progressive_truncated.jpg").write_bytes(progressive[: len(progressive) * 3 // 4])
 
 
+def write_pngs(out):
+    """PNGs of every color type and depth the converter reads, transparency of every kind, an
+    interlaced one (written here: Pillow cannot), and damaged files."""
+    from io import BytesIO
+
+    from PIL import Image
+
+    def image(width, height, pixel, mode="RGB"):
+        picture = Image.new(mode, (width, height))
+        picture.putdata([pixel(x, y, width, height) for y in range(height) for x in range(width)])
+        return picture
+
+    def png(picture, **options):
+        buffer = BytesIO()
+        picture.save(buffer, "PNG", optimize=False, compress_level=6, **options)
+        return buffer.getvalue()
+
+    photo_rgb = image(180, 120, photo)
+    gray = image(131, 97, gray_pattern, "L")
+    (out / "png_gray8.png").write_bytes(png(gray))
+    (out / "png_gray1.png").write_bytes(png(gray.point(lambda v: 255 if v > 128 else 0).convert("1")))
+    (out / "png_gray4.png").write_bytes(png(gray.quantize(16).convert("L"), bits=4))
+    (out / "png_gray16.png").write_bytes(png(image(131, 97, lambda x, y, w, h: gray_pattern(x, y, w, h) * 257, "I;16")))
+    (out / "png_rgb.png").write_bytes(png(photo_rgb))
+    rgba = photo_rgb.copy()
+    rgba.putalpha(image(180, 120, lambda x, y, w, h: (x * 255) // (w - 1), "L"))
+    (out / "png_rgba.png").write_bytes(png(rgba))
+    la = gray.copy().convert("LA")
+    la.putalpha(image(131, 97, lambda x, y, w, h: 255 - (y * 255) // (h - 1), "L"))
+    (out / "png_gray_alpha.png").write_bytes(png(la))
+    palette = photo_rgb.quantize(16)
+    (out / "png_palette.png").write_bytes(png(palette, transparency=bytes([0, 128] + [255] * 14)))
+    (out / "png_gray_trns.png").write_bytes(png(gray, transparency=0))
+    (out / "png_rgb_trns.png").write_bytes(png(image(90, 60, colours), transparency=(0, 0, 0)))
+    (out / "png_interlaced.png").write_bytes(interlaced_png(gray))
+    whole = png(photo_rgb)
+    (out / "png_truncated.png").write_bytes(whole[: len(whole) // 2])
+    (out / "png_too_wide.png").write_bytes(png(Image.new("L", (2100, 4), 200)))
+
+
+def interlaced_png(picture):
+    """An Adam7-interlaced 8-bit gray PNG of a Pillow "L" image."""
+    import zlib
+
+    width, height = picture.size
+    pixels = picture.tobytes()
+    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+    raw = b""
+    for x0, y0, dx, dy in passes:
+        for y in range(y0, height, dy):
+            row = bytes(pixels[y * width + x] for x in range(x0, width, dx))
+            if row:
+                raw += b"\0" + row
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 1)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+
+
 def write_jpeg440(out):
     """4:4:0 (vertical chroma subsampling), which Pillow cannot write: made by libjpeg-turbo's
     cjpeg, with djpeg's luma as an independent reference. Skipped without the tools; run under
@@ -188,6 +250,7 @@ def main():
     (out / "rgba32.bmp").write_bytes(bmp(w, h, 32, rows))
 
     write_jpegs(out)
+    write_pngs(out)
     write_jpeg440(out)
 
     for path in sorted(out.iterdir()):

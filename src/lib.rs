@@ -2,7 +2,8 @@
 //!
 //! Port of the C++ firmware's `Bitmap`, `BitmapHelpers`, picojpeg, `JpegToBmpConverter` and
 //! `ImageConverter`: the reader of BMP files, baseline JPEG decoding one row of MCUs at a time,
-//! progressive JPEG decoding one band at a time (`ProgressiveJpeg`),
+//! progressive JPEG decoding one band at a time (`ProgressiveJpeg`), PNG by rows
+//! (`PngToBmpConverter`, with the `png` crate in place of pngle),
 //! the tone curve and Atkinson dithering tuned to the panel, area-average scaling and the writer
 //! of the 1- and 2-bit BMPs the reader draws. Output matches the C++ converters byte for byte
 //! (`tests/oracle.rs`).
@@ -17,7 +18,7 @@ mod scale;
 pub use bmp::{BmpError, BmpReader, MAX_HEIGHT, MAX_WIDTH, row_size, write_header};
 pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
-    convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
+    convert_png, convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
 pub use dither::{
     Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance, quantize_1bit, quantize_simple, rgb_to_gray,

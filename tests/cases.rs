@@ -440,3 +440,71 @@ fn vertically_subsampled_jpegs_decode_whole() {
         assert!(row[..16].iter().all(|&byte| byte == 0xFF), "row {y} of a white image is white");
     }
 }
+
+#[test]
+fn fitted_sizes_of_png_scaling() {
+    // `PngScalingTest`: everything fits 464 x 765, keeping the proportions.
+    for ((width, height), expected) in [
+        ((800, 400), (464, 232)),
+        ((300, 1000), (229, 765)),
+        ((200, 300), (200, 300)),
+        ((464, 765), (464, 765)),
+        ((464, 500), (464, 500)),
+        ((463, 764), (463, 764)),
+        ((600, 600), (464, 464)),
+    ] {
+        assert_eq!(paperust_image::fit_size(width, height, 464, 765), expected, "{width}x{height}");
+    }
+    for (width, height) in [(928, 1530), (465, 764), (4000, 3000), (1920, 1080)] {
+        let (w, h) = paperust_image::fit_size(width, height, 464, 765);
+        assert!((1..=464).contains(&w) && (1..=765).contains(&h), "{width}x{height} -> {w}x{h}");
+    }
+}
+
+#[test]
+fn png_conversion_refuses_what_it_cannot_read() {
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true, progressive_jpeg: false };
+    let convert =
+        |name: &str| paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || false);
+    assert!(matches!(convert("png_interlaced.png"), Err(ConvertError::Unsupported)), "interlaced");
+    assert!(matches!(convert("png_too_wide.png"), Err(ConvertError::TooLarge)));
+    assert!(convert("png_truncated.png").is_err());
+    assert!(convert("png_gray1.png").is_ok());
+    let mut calls = 0;
+    let cancelled =
+        paperust_image::convert_image(Cursor::new(image("png_rgb.png")), &mut Vec::new(), &config, &mut || {
+            calls += 1;
+            calls > 5
+        });
+    assert!(matches!(cancelled, Err(ConvertError::Aborted)));
+}
+
+/// pngle skips text chunks of any size; so does the port, without holding them in memory.
+#[test]
+fn png_metadata_of_any_size_is_skipped() {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for byte in data {
+            crc ^= u32::from(*byte);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+    let original = image("png_gray8.png");
+    let mut body = b"tEXtComment\0".to_vec();
+    body.extend(std::iter::repeat_n(b'x', 600_000));
+    let mut chunk = ((body.len() - 4) as u32).to_be_bytes().to_vec();
+    chunk.extend_from_slice(&body);
+    chunk.extend_from_slice(&crc32(&body).to_be_bytes());
+    // After the 8-byte signature and the 25-byte IHDR chunk.
+    let mut with_text = original.clone();
+    with_text.splice(33..33, chunk);
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
+    let convert = |bytes: &[u8]| {
+        let mut out = Vec::new();
+        paperust_image::convert_image(Cursor::new(bytes), &mut out, &config, &mut || false).map(|()| out)
+    };
+    assert_eq!(convert(&with_text).unwrap(), convert(&original).unwrap());
+}

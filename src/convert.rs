@@ -4,7 +4,7 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, row_size, write_header};
-use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel};
+use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, rgb_to_gray};
 use crate::jpeg::{JpegDecoder, JpegError};
 use crate::progressive::{self, ProgressiveError};
 use crate::scale::RowScaler;
@@ -55,8 +55,9 @@ pub enum ConvertError {
     Bmp(BmpError),
     Jpeg(JpegError),
     Progressive(ProgressiveError),
-    /// A format or an encoding the converter does not handle: PNG for now, progressive and
-    /// arithmetic-coded JPEG.
+    Png(png::DecodingError),
+    /// A format or an encoding the converter does not handle: interlaced PNG, arithmetic-coded
+    /// JPEG, progressive JPEG where it is switched off.
     Unsupported,
     /// Larger than the converter accepts.
     TooLarge,
@@ -466,6 +467,182 @@ fn progressive_error(error: ProgressiveError) -> ConvertError {
     }
 }
 
+/// Largest PNG converted, as in C++.
+const MAX_PNG_WIDTH: u32 = 2048;
+const MAX_PNG_HEIGHT: u32 = 3072;
+/// Chunk data the PNG decoder may keep (EXIF, which it cannot skip). Its rows and inflate
+/// buffers (about 170 KiB at most) are not counted.
+const MAX_PNG_DECODER_BYTES: usize = 64 * 1024;
+
+/// The palette and transparency a PNG pixel is read with, as pngle reads them.
+struct PngPixels<'a> {
+    color_type: u8,
+    depth: u8,
+    channels: usize,
+    palette: &'a [u8],
+    trns: Option<&'a [u8]>,
+}
+
+impl PngPixels<'_> {
+    /// Sample `index` of a raw row: depths below 8 are packed from the high bits.
+    fn sample(&self, row: &[u8], index: usize) -> u16 {
+        match self.depth {
+            16 => u16::from_be_bytes([row[index * 2], row[index * 2 + 1]]),
+            8 => u16::from(row[index]),
+            depth => {
+                let bit = index * usize::from(depth);
+                let shift = 8 - usize::from(depth) - bit % 8;
+                u16::from((row[bit / 8] >> shift) & ((1 << depth) - 1))
+            }
+        }
+    }
+
+    /// The gray of pixel `x`, laid on white by its alpha, as `PngToBmpConverter` computes it from
+    /// pngle's RGBA. `None` for a palette index past the palette (pngle's error).
+    fn gray(&self, row: &[u8], x: usize) -> Option<u8> {
+        let mut v = [0u16; 4];
+        for (c, value) in v.iter_mut().enumerate().take(self.channels) {
+            *value = self.sample(row, x * self.channels + c);
+        }
+        let indexed = self.color_type & 1 != 0;
+        let max = (1u32 << if indexed { 8 } else { self.depth }) - 1;
+        // pngle compares with the 16-bit values of tRNS; the `png` crate keeps only their low
+        // bytes below 16 bits per sample, which is all a valid file has there.
+        let is_trans = |v: &[u16], n: usize| {
+            self.trns.is_some_and(|trns| {
+                if self.depth == 16 {
+                    trns.len() >= n * 2
+                        && (0..n)
+                            .all(|i| u32::from(v[i]) == u32::from(trns[i * 2]) * 0x100 + u32::from(trns[i * 2 + 1]))
+                } else {
+                    trns.len() >= n && (0..n).all(|i| v[i] == u16::from(trns[i]))
+                }
+            })
+        };
+        if self.color_type & 2 != 0 {
+            if indexed {
+                let index = usize::from(v[0]);
+                if index >= self.palette.len() / 3 {
+                    return None;
+                }
+                v[0] = u16::from(self.palette[index * 3]);
+                v[1] = u16::from(self.palette[index * 3 + 1]);
+                v[2] = u16::from(self.palette[index * 3 + 2]);
+                v[3] = self.trns.and_then(|trns| trns.get(index)).map_or(max as u16, |&alpha| u16::from(alpha));
+            } else if self.color_type & 4 == 0 {
+                v[3] = if is_trans(&v, 3) { 0 } else { max as u16 };
+            }
+        } else {
+            v[3] = if self.color_type & 4 != 0 {
+                v[1]
+            } else if is_trans(&v, 1) {
+                0
+            } else {
+                max as u16
+            };
+            v[1] = v[0];
+            v[2] = v[0];
+        }
+        let scale = |value: u16| ((u32::from(value) * 255 + max / 2) / max) as u8;
+        let gray = u32::from(rgb_to_gray(scale(v[0]), scale(v[1]), scale(v[2])));
+        let alpha = u32::from(scale(v[3]));
+        Some(((gray * alpha + 255 * (255 - alpha)) / 255) as u8)
+    }
+}
+
+/// Converts a PNG, as `PngToBmpConverter` does with pngle: every pixel to gray by the lookup
+/// tables, laid on white by its alpha, then the same scaling, tone curve and dithering as every
+/// image. Rows are decoded one at a time. Interlaced PNG is refused: its rows only complete in
+/// the last pass, which would need the whole image in memory (the C++ converter treats each pass
+/// as rows and writes garbage).
+pub fn convert_png<R: Read + Seek, W: Write>(
+    mut input: R,
+    out: &mut W,
+    config: &ConvertConfig,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    let mut head = [0u8; 24];
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    input.read_exact(&mut head)?;
+    const SIGNATURE: [u8; 16] =
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+    if head[..16] != SIGNATURE {
+        return Err(ConvertError::Unsupported);
+    }
+    let width = u32::from_be_bytes([head[16], head[17], head[18], head[19]]);
+    let height = u32::from_be_bytes([head[20], head[21], head[22], head[23]]);
+    if width == 0 || height == 0 || width > MAX_PNG_WIDTH || height > MAX_PNG_HEIGHT {
+        return Err(ConvertError::TooLarge);
+    }
+    input.seek(SeekFrom::Start(0))?;
+
+    // pngle skips text and colour profiles, so do the same instead of keeping them in memory;
+    // the limit bounds what is still kept (EXIF). Checksums are checked as pngle checks them:
+    // zlib's Adler-32 and the CRC of every chunk.
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    options.set_ignore_adler32(false);
+    options.set_skip_ancillary_crc_failures(false);
+    let mut decoder = png::Decoder::new_with_options(std::io::BufReader::new(input), options);
+    decoder.set_limits(png::Limits { bytes: MAX_PNG_DECODER_BYTES });
+    decoder.set_transformations(png::Transformations::IDENTITY);
+    let mut reader = decoder.read_info().map_err(ConvertError::Png)?;
+    let info = reader.info();
+    if info.interlaced {
+        return Err(ConvertError::Unsupported);
+    }
+    let palette = info.palette.as_deref().unwrap_or(&[]).to_vec();
+    let trns = info.trns.as_deref().map(<[u8]>::to_vec);
+    let pixels = PngPixels {
+        color_type: info.color_type as u8,
+        depth: info.bit_depth as u8,
+        channels: info.color_type.samples(),
+        palette: &palette,
+        trns: trns.as_deref(),
+    };
+
+    let mut scaler = RowScaler::new(width as i32, height as i32, config.max_width, config.max_height)
+        .ok_or(ConvertError::TooLarge)?;
+    let out_height = scaler.out_height();
+    let mut encoder = RowEncoder::new(out, scaler.out_width(), out_height, config.one_bit)?;
+    let mut gray = vec![0u8; width as usize];
+    let mut output_rows = 0usize;
+    for _ in 0..height {
+        if should_abort() {
+            return Err(ConvertError::Aborted);
+        }
+        let row = reader
+            .next_row()
+            .map_err(ConvertError::Png)?
+            .ok_or(ConvertError::Png(png::DecodingError::IoError(io::ErrorKind::UnexpectedEof.into())))?;
+        for (x, value) in gray.iter_mut().enumerate() {
+            *value = pixels.gray(row.data(), x).ok_or(ConvertError::Unsupported)?;
+        }
+        let mut written = Ok(());
+        scaler.accumulate(&gray, &mut |mean| {
+            written = encoder.write_row(out, mean);
+            output_rows += 1;
+            written.is_ok()
+        });
+        written?;
+    }
+    // pngle reads the chunks after the image too; a file that simply ends there is fine.
+    match reader.finish() {
+        Err(png::DecodingError::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {}
+        result => result.map_err(ConvertError::Png)?,
+    }
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    if output_rows != out_height {
+        return Err(ConvertError::Unsupported);
+    }
+    Ok(())
+}
+
 /// Converts an image of any supported format, recognised by its first bytes, into the BMP the
 /// reader draws.
 pub fn convert_image<R: Read + Seek, W: Write>(
@@ -494,6 +671,7 @@ pub fn convert_image<R: Read + Seek, W: Write>(
             }
         }
         Some(ImageFormat::Jpeg) => convert_jpeg(input, out, config, should_abort),
-        Some(ImageFormat::Png) | None => Err(ConvertError::Unsupported),
+        Some(ImageFormat::Png) => convert_png(input, out, config, should_abort),
+        None => Err(ConvertError::Unsupported),
     }
 }
