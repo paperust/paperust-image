@@ -10,7 +10,7 @@
 #   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
 #   oracle.sh images           convert (BMP, JPEG) and draw testdata/images with C++ -> testdata/golden/images
 #   oracle.sh hyphen           export hyphenation tries to assets/hyphenation and reference breaks
-#   oracle.sh text             reference results of text helpers (NFC) -> testdata/golden/text
+#   oracle.sh text             reference results of text helpers (NFC, Arabic and Thai shaping) -> testdata/golden/text
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
 set -euo pipefail
 
@@ -116,11 +116,15 @@ case "${1:-}" in
     ;;
   text)
     mkdir -p "$BUILD/text" "$ROOT/testdata/golden/text"
-    g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/Utf8/src" -I"$CPP/test/mocks" -include Arduino.h \
-      "$ROOT/tools/oracle/text/main.cpp" "$CPP/lib/Utf8/src/Utf8Nfc.cpp" "$CPP/test/mocks/platform_stubs.cpp" \
-      -o "$BUILD/text/text_oracle"
-    "$BUILD/text/text_oracle" nfc "$ROOT/testdata/text/nfc_cases.bin" > "$ROOT/testdata/golden/text/nfc.txt"
-    echo "nfc.txt: $(wc -l < "$ROOT/testdata/golden/text/nfc.txt") lines"
+    A="$CPP/lib/ArabicShaper/src" T="$CPP/lib/ThaiShaper/src"
+    g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/Utf8/src" -I"$A" -I"$T" -I"$CPP/test/mocks" -include Arduino.h \
+      "$ROOT/tools/oracle/text/main.cpp" "$CPP/lib/Utf8/src/Utf8Nfc.cpp" "$CPP/lib/Utf8/src/Utf8.cpp" \
+      "$A/ArabicShaper.cpp" "$A/ArabicCharacter.cpp" "$T/ThaiCharacter.cpp" "$T/ThaiClusterBuilder.cpp" \
+      "$T/ThaiWordBreak.cpp" "$CPP/test/mocks/platform_stubs.cpp" -o "$BUILD/text/text_oracle"
+    for kind in nfc:nfc_cases arabic:shaping_cases thai:shaping_cases; do
+      "$BUILD/text/text_oracle" "${kind%%:*}" "$ROOT/testdata/text/${kind#*:}.bin" > "$ROOT/testdata/golden/text/${kind%%:*}.txt"
+      echo "${kind%%:*}.txt: $(wc -l < "$ROOT/testdata/golden/text/${kind%%:*}.txt") lines"
+    done
     ;;
   cpp-tests)
     make -C "$CPP" test-build
