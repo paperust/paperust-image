@@ -79,9 +79,12 @@ case "${1:-}" in
     mkdir -p "$BUILD/epd" "$ROOT/testdata/golden/epd"
     g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/src" \
       "$ROOT/tools/oracle/epd_trace.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X4ProDriver.cpp" \
-      "$CPP/lib/EInkDisplay/src/Uc8179X4ProDriver.cpp" -o "$BUILD/epd/epd_trace"
+      "$CPP/lib/EInkDisplay/src/Uc8179X4ProDriver.cpp" "$CPP/lib/EInkDisplay/src/Uc8279X3Driver.cpp" \
+      -o "$BUILD/epd/epd_trace"
     "$BUILD/epd/epd_trace" > "$ROOT/testdata/golden/epd/uc8279_x4pro.trace"
     "$BUILD/epd/epd_trace" uc8179 > "$ROOT/testdata/golden/epd/uc8179_x4pro.trace"
+    "$BUILD/epd/epd_trace" x3 > "$ROOT/testdata/golden/epd/uc8279_x3.trace"
+    echo "uc8279_x3.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8279_x3.trace") lines"
     echo "uc8179_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8179_x4pro.trace") lines"
     echo "uc8279_x4pro.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8279_x4pro.trace") lines"
     g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/include" \
