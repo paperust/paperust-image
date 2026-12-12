@@ -13,6 +13,8 @@ add_executable(image_oracle
   ${ROOT}/lib/ImageConverter/src/ImageConverter.cpp
   ${ROOT}/lib/JpegToBmpConverter/src/JpegToBmpConverter.cpp
   ${ROOT}/lib/picojpeg/src/picojpeg.c
+  ${ROOT}/lib/ProgressiveJpeg/src/ProgressiveJpeg.cpp
+  ${ROOT}/lib/ImageConverter/src/ProgressiveJpegImageConverter.cpp
   ${ROOT}/tools/screens/Host.cpp
   ${ROOT}/lib/GfxRenderer/src/GfxRenderer.cpp
   ${ROOT}/lib/GfxRenderer/src/Bitmap.cpp
@@ -35,7 +37,8 @@ add_executable(image_oracle
   ${ROOT}/lib/BoardSupport/src/BoardProfiles.cpp
   ${ROOT}/test/mocks/platform_stubs.cpp
 )
-target_compile_definitions(image_oracle PRIVATE TEST_BUILD PAPYRIX_TARGET_XTEINK_C3=1 PAPYRIX_VERSION="host-oracle")
+# The X4 Pro target: it has progressive JPEG (the C3 boards do not).
+target_compile_definitions(image_oracle PRIVATE TEST_BUILD PAPYRIX_TARGET_X4PRO=1 PAPYRIX_VERSION="host-oracle")
 # PNG comes from a mock until it is ported; everything else is the firmware's own code.
 target_include_directories(image_oracle BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/mocks)
 target_include_directories(image_oracle PRIVATE

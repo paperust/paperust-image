@@ -203,7 +203,7 @@ fn gradient(width: i32, height: i32, top_down: bool) -> Vec<u8> {
 
 fn convert(source: &[u8], max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, ConvertError> {
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width, max_height, one_bit };
+    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
     convert_bmp(Cursor::new(source), &mut out, &config, &mut || false)?;
     Ok(out)
 }
@@ -243,7 +243,7 @@ fn conversion_gives_canonical_bmps() {
 fn conversion_stops_on_request_and_on_damage() {
     let source = gradient(32, 16, true);
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true };
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true, progressive_jpeg: true };
     assert!(matches!(convert_bmp(Cursor::new(&source), &mut out, &config, &mut || true), Err(ConvertError::Aborted)));
     let truncated = &source[..source.len() - 10];
     assert!(matches!(convert(truncated, 0, 0, true), Err(ConvertError::Bmp(BmpError::ShortReadRow))));
@@ -293,7 +293,7 @@ fn image(name: &str) -> Vec<u8> {
 fn small_jpegs_keep_their_size_and_every_row() {
     // `JpegThumbnailCancellationTest`: a JPEG smaller than the limits is not upscaled.
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width: 1000, max_height: 1000, one_bit: true };
+    let config = ConvertConfig { max_width: 1000, max_height: 1000, one_bit: true, progressive_jpeg: true };
     paperust_image::convert_image(Cursor::new(image("jpeg_gray.jpg")), &mut out, &config, &mut || false).unwrap();
     assert_eq!(u16::from_le_bytes([out[28], out[29]]), 1, "1-bit output");
     assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 257);
@@ -303,7 +303,8 @@ fn small_jpegs_keep_their_size_and_every_row() {
 
 #[test]
 fn jpeg_conversion_stops_on_request_and_refuses_what_it_cannot_read() {
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false };
+    // Baseline only, as on the C3 boards.
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
     let convert = |name: &str, abort_after: usize| {
         let mut calls = 0;
         paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || {
@@ -320,6 +321,81 @@ fn jpeg_conversion_stops_on_request_and_refuses_what_it_cannot_read() {
     let not_an_image =
         paperust_image::convert_image(Cursor::new(b"GIF89a".to_vec()), &mut Vec::new(), &config, &mut || false);
     assert!(matches!(not_an_image, Err(ConvertError::Unsupported)));
+}
+
+#[test]
+fn progressive_jpeg_is_chosen_by_its_frame_marker() {
+    let convert = |name: &str, max: i32, progressive_jpeg: bool| {
+        let config = ConvertConfig { max_width: max, max_height: max, one_bit: false, progressive_jpeg };
+        paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || false)
+    };
+    assert!(convert("jpeg_progressive.jpg", 100, true).is_ok(), "the X4 Pro converts progressive JPEG");
+    assert!(matches!(convert("jpeg_progressive.jpg", 100, false), Err(ConvertError::Unsupported)), "C3 refuses it");
+    assert!(matches!(convert("jpeg_progressive.jpg", 0, true), Err(ConvertError::Unsupported)), "limits required");
+    assert!(convert("jpeg420.jpg", 100, true).is_ok(), "baseline still goes to the baseline decoder");
+    let mut file = Cursor::new(image("jpeg_progressive.jpg"));
+    file.set_position(5);
+    let kind = paperust_image::select_jpeg(&mut file, &mut || false).unwrap();
+    assert_eq!((kind, file.position()), (Some(paperust_image::JpegKind::Progressive), 5), "position kept");
+    // A request to stop while markers are walked means "no decoder", as in C++; the conversion
+    // reports it as a cancellation.
+    let mut file = Cursor::new(image("jpeg420.jpg"));
+    assert_eq!(paperust_image::select_jpeg(&mut file, &mut || true).unwrap(), None);
+    let config = ConvertConfig { max_width: 100, max_height: 100, one_bit: false, progressive_jpeg: true };
+    for limit in 0..600 {
+        let mut polls = 0;
+        let result = paperust_image::convert_image(
+            Cursor::new(image("jpeg_progressive.jpg")),
+            &mut Vec::new(),
+            &config,
+            &mut || {
+                polls += 1;
+                polls > limit
+            },
+        );
+        if polls <= limit {
+            assert!(result.is_ok(), "never cancelled");
+            break;
+        }
+        assert!(matches!(result, Err(ConvertError::Aborted)), "cancelled at poll {limit}: {result:?}");
+    }
+}
+
+/// `ProgressiveJpegFactoryTest`: what the marker walk refuses before any decoder runs.
+#[test]
+fn the_marker_walk_refuses_damage_and_other_codings() {
+    let config = ConvertConfig { max_width: 100, max_height: 100, one_bit: false, progressive_jpeg: true };
+    let convert =
+        |bytes: Vec<u8>| paperust_image::convert_image(Cursor::new(bytes), &mut Vec::new(), &config, &mut || false);
+    let valid = image("jpeg_progressive.jpg");
+    let mut app1 = vec![0xFF, 0xD8, 0xFF, 0xE1, 0xFF, 0xF0];
+    app1.extend_from_slice(&valid[2..40]);
+    assert!(matches!(convert(app1), Err(ConvertError::Unsupported)), "a segment longer than the file");
+    let frame = valid.windows(2).position(|pair| pair == [0xFF, 0xC2]).unwrap();
+    let mut arithmetic = valid.clone();
+    arithmetic[frame + 1] = 0xC9;
+    assert!(matches!(convert(arithmetic), Err(ConvertError::Unsupported)), "arithmetic coding");
+    assert!(convert(valid[..valid.len() - 2].to_vec()).is_err(), "no end of image");
+}
+
+/// `ProgressiveJpegConverterTest`: an extreme reduction keeps the gray of a constant image.
+#[test]
+fn a_progressive_image_reduced_to_one_pixel_keeps_its_gray() {
+    let gray = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/images/progressive-fixtures/gray-maximum.jpg"
+    ))
+    .unwrap();
+    for one_bit in [false, true] {
+        let config = ConvertConfig { max_width: 1, max_height: 1, one_bit, progressive_jpeg: true };
+        let mut out = Vec::new();
+        paperust_image::convert_image(Cursor::new(&gray), &mut out, &config, &mut || false).unwrap();
+        assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 1, "one pixel wide");
+        let offset = u32::from_le_bytes(out[10..14].try_into().unwrap()) as usize;
+        // Gray 128 survives the tone curve: white in 1 bit (bit 1), light gray in 2 bits (level 2).
+        let mask = if one_bit { 0x80 } else { 0xC0 };
+        assert_eq!(out[offset] & mask, 0x80, "one_bit {one_bit}");
+    }
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Compares conversions with the C++ converters.
 //!
 //! `just oracle images` converts `testdata/images` with `ImageConverterFactory` of the C++
-//! firmware into `testdata/golden/images` and lists in `results.txt` which conversions
+//! firmware, built for the X4 Pro (progressive JPEG on), into `testdata/golden/images` and lists in `results.txt` which conversions
 //! succeeded. The same conversions here must give the same bytes, or fail where C++ failed.
 
 use std::io::Cursor;
@@ -15,7 +15,7 @@ fn testdata(path: &str) -> PathBuf {
 
 /// The conversions of the oracle (`CONVERSIONS` in `tools/oracle/image/main.cpp`): input,
 /// output, maximum width and height, one bit.
-const CONVERSIONS: [(&str, &str, i32, i32, bool); 23] = [
+const CONVERSIONS: [(&str, &str, i32, i32, bool); 31] = [
     ("photo24.bmp", "photo24.1bit", 150, 100, true),
     ("photo24.bmp", "photo24.2bit", 150, 100, false),
     ("palette8.bmp", "palette8.1bit", 150, 100, true),
@@ -39,6 +39,14 @@ const CONVERSIONS: [(&str, &str, i32, i32, bool); 23] = [
     ("jpeg_corrupt.jpg", "jpeg_corrupt.2bit", 0, 0, false),
     ("jpeg_too_wide.jpg", "jpeg_too_wide.2bit", 0, 0, false),
     ("jpeg_progressive.jpg", "jpeg_progressive.2bit", 0, 0, false),
+    ("jpeg_progressive.jpg", "jpeg_progressive.1bit", 150, 100, true),
+    ("jpeg_progressive.jpg", "jpeg_progressive.full.2bit", 1000, 1000, false),
+    ("jpeg_progressive444.jpg", "jpeg_progressive444.2bit", 150, 100, false),
+    ("jpeg_progressive422.jpg", "jpeg_progressive422.1bit", 120, 120, true),
+    ("jpeg_progressive_gray.jpg", "jpeg_progressive_gray.2bit", 300, 300, false),
+    ("jpeg_progressive_restart.jpg", "jpeg_progressive_restart.2bit", 150, 100, false),
+    ("jpeg_progressive_small.jpg", "jpeg_progressive_small.2bit", 100, 100, false),
+    ("jpeg_progressive_truncated.jpg", "jpeg_progressive_truncated.2bit", 150, 100, false),
 ];
 
 #[test]
@@ -50,7 +58,7 @@ fn conversions_match_cpp_byte_for_byte() {
         assert_eq!(name, output, "results.txt order");
         let source = std::fs::read(testdata(&format!("images/{input}"))).unwrap();
         let mut actual = Vec::new();
-        let config = ConvertConfig { max_width, max_height, one_bit };
+        let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
         let result = convert_image(Cursor::new(source), &mut actual, &config, &mut || false);
         if outcome == "failed" {
             assert!(result.is_err(), "{output}: C++ refused it, Rust converted it");

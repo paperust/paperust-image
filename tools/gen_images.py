@@ -9,7 +9,8 @@ paperust-image and paperust-gfx compare the Rust output with that.
 
 The JPEGs cover the decoder: every chroma sampling Pillow writes (4:4:4, 4:2:2, 4:2:0) at sizes
 that are no multiple of the MCU, grayscale, a large EXIF segment, restart markers, and damaged
-files (cut short, corrupted, too wide, progressive). The BMPs are byte-stable anywhere; the
+files (cut short, corrupted, too wide), and progressive files of the same kinds plus one below
+the progressive decoder's 20-pixel minimum. The BMPs are byte-stable anywhere; the
 JPEGs depend on the libjpeg in Pillow, which is why they are committed rather than regenerated.
 """
 
@@ -119,6 +120,15 @@ def write_jpegs(out):
     (out / "jpeg_corrupt.jpg").write_bytes(bytes(corrupt))
     (out / "jpeg_too_wide.jpg").write_bytes(jpeg(Image.new("L", (2100, 8), 128)))
     (out / "jpeg_progressive.jpg").write_bytes(jpeg(photo_odd, progressive=True))
+    (out / "jpeg_progressive444.jpg").write_bytes(jpeg(image(200, 150, photo), progressive=True, subsampling=0))
+    (out / "jpeg_progressive_gray.jpg").write_bytes(jpeg(image(257, 131, gray_pattern, "L"), progressive=True))
+    (out / "jpeg_progressive_restart.jpg").write_bytes(
+        jpeg(photo_odd, progressive=True, subsampling=2, restart_marker_blocks=5)
+    )
+    (out / "jpeg_progressive_small.jpg").write_bytes(jpeg(image(16, 16, photo), progressive=True))
+    progressive = jpeg(image(201, 149, colours), progressive=True, subsampling=1)
+    (out / "jpeg_progressive422.jpg").write_bytes(progressive)
+    (out / "jpeg_progressive_truncated.jpg").write_bytes(progressive[: len(progressive) * 3 // 4])
 
 
 def main():

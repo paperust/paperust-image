@@ -21,3 +21,11 @@ jpeg_truncated.2bit ok
 jpeg_corrupt.2bit failed
 jpeg_too_wide.2bit failed
 jpeg_progressive.2bit failed
+jpeg_progressive.1bit ok
+jpeg_progressive.full.2bit ok
+jpeg_progressive444.2bit ok
+jpeg_progressive422.1bit ok
+jpeg_progressive_gray.2bit ok
+jpeg_progressive_restart.2bit ok
+jpeg_progressive_small.2bit failed
+jpeg_progressive_truncated.2bit failed

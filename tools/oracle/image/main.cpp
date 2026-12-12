@@ -51,11 +51,21 @@ const Conversion CONVERSIONS[] = {
     {"jpeg_corrupt", "jpeg_corrupt.2bit", 0, 0, false},
     {"jpeg_too_wide", "jpeg_too_wide.2bit", 0, 0, false},
     {"jpeg_progressive", "jpeg_progressive.2bit", 0, 0, false},
+    {"jpeg_progressive", "jpeg_progressive.1bit", 150, 100, true},
+    {"jpeg_progressive", "jpeg_progressive.full.2bit", 1000, 1000, false},
+    {"jpeg_progressive444", "jpeg_progressive444.2bit", 150, 100, false},
+    {"jpeg_progressive422", "jpeg_progressive422.1bit", 120, 120, true},
+    {"jpeg_progressive_gray", "jpeg_progressive_gray.2bit", 300, 300, false},
+    {"jpeg_progressive_restart", "jpeg_progressive_restart.2bit", 150, 100, false},
+    {"jpeg_progressive_small", "jpeg_progressive_small.2bit", 100, 100, false},
+    {"jpeg_progressive_truncated", "jpeg_progressive_truncated.2bit", 150, 100, false},
 };
 const char* const INPUTS[] = {"photo24.bmp",     "palette8.bmp",       "rgba32.bmp",        "jpeg444.jpg",
                               "jpeg422.jpg",     "jpeg420.jpg",        "jpeg_gray.jpg",     "jpeg_exif.jpg",
                               "jpeg_restart.jpg", "jpeg_truncated.jpg", "jpeg_corrupt.jpg", "jpeg_too_wide.jpg",
-                              "jpeg_progressive.jpg"};
+                              "jpeg_progressive.jpg", "jpeg_progressive444.jpg", "jpeg_progressive422.jpg",
+                              "jpeg_progressive_gray.jpg", "jpeg_progressive_restart.jpg",
+                              "jpeg_progressive_small.jpg", "jpeg_progressive_truncated.jpg"};
 
 const char* inputFile(const char* name) {
   for (const char* input : INPUTS) {

@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use crate::bmp::{BmpError, BmpReader, row_size, write_header};
 use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel};
 use crate::jpeg::{JpegDecoder, JpegError};
+use crate::progressive::{self, ProgressiveError};
 use crate::scale::RowScaler;
 
 /// Largest JPEG converted, as in C++.
@@ -43,6 +44,9 @@ pub struct ConvertConfig {
     pub max_height: i32,
     /// Black and white instead of four levels.
     pub one_bit: bool,
+    /// Decode progressive JPEG too. The C++ firmware has it on the X4 Pro only: its band of
+    /// coefficients and tables take some 20 KiB plus 136 bytes per 8 pixels of width.
+    pub progressive_jpeg: bool,
 }
 
 #[derive(Debug)]
@@ -50,6 +54,7 @@ pub enum ConvertError {
     /// The input cannot be read as an image.
     Bmp(BmpError),
     Jpeg(JpegError),
+    Progressive(ProgressiveError),
     /// A format or an encoding the converter does not handle: PNG for now, progressive and
     /// arithmetic-coded JPEG.
     Unsupported,
@@ -286,6 +291,164 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
     Ok(())
 }
 
+/// Which JPEG decoder a file needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JpegKind {
+    Baseline,
+    Progressive,
+}
+
+/// Walks the markers of a JPEG to its frame marker, as `selectJpegConverter` does: baseline or
+/// extended for the baseline decoder, progressive for the progressive one, `None` for every other
+/// coding and for damage on the way. The position of `input` is kept.
+pub fn select_jpeg<R: Read + Seek>(
+    input: &mut R,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> io::Result<Option<JpegKind>> {
+    let entry = input.stream_position()?;
+    let size = input.seek(SeekFrom::End(0))?;
+    input.seek(SeekFrom::Start(0))?;
+    let result = select_jpeg_kind(input, size, should_abort);
+    input.seek(SeekFrom::Start(entry))?;
+    result
+}
+
+fn select_jpeg_kind<R: Read + Seek>(
+    input: &mut R,
+    size: u64,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> io::Result<Option<JpegKind>> {
+    let read_byte = |input: &mut R| -> io::Result<i32> {
+        if input.stream_position()? >= size {
+            return Ok(-1);
+        }
+        let mut byte = [0u8; 1];
+        input.read_exact(&mut byte)?;
+        Ok(i32::from(byte[0]))
+    };
+    if read_byte(input)? != 0xFF || read_byte(input)? != 0xD8 {
+        return Ok(None);
+    }
+    loop {
+        if should_abort() || read_byte(input)? != 0xFF {
+            return Ok(None);
+        }
+        let mut marker = read_byte(input)?;
+        while marker == 0xFF {
+            if should_abort() {
+                return Ok(None);
+            }
+            marker = read_byte(input)?;
+        }
+        if marker <= 0 || matches!(marker, 0xD8 | 0xD9 | 0xDA | 0x01 | 0xD0..=0xD7) {
+            return Ok(None);
+        }
+        let (high, low) = (read_byte(input)?, read_byte(input)?);
+        if high < 0 || low < 0 {
+            return Ok(None);
+        }
+        let length = ((high << 8) | low) as u64;
+        let position = input.stream_position()?;
+        if length < 2 || position > size || length - 2 > size - position {
+            return Ok(None);
+        }
+        match marker {
+            0xC0 | 0xC1 => return Ok(Some(JpegKind::Baseline)),
+            0xC2 => return Ok(Some(JpegKind::Progressive)),
+            0xC3 | 0xC5..=0xC7 | 0xC9..=0xCF => return Ok(None),
+            _ => {}
+        }
+        input.seek(SeekFrom::Start(position + length - 2))?;
+    }
+}
+
+/// Converts a progressive JPEG, as `ProgressiveJpegImageConverter` does: luma decoded band by
+/// band, then the same scaling, tone curve and dithering as every image. Both size limits must
+/// be set.
+pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
+    mut input: R,
+    out: &mut W,
+    config: &ConvertConfig,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    if config.max_width <= 0 || config.max_height <= 0 {
+        return Err(ConvertError::Unsupported);
+    }
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    // The decoder polls `should_abort` and so does the row handling inside its callback. A
+    // request seen in the callback stops the decoder, which then reports `Stopped`; remember it,
+    // so that every cancellation ends as `Aborted`.
+    let abort = std::cell::RefCell::new(should_abort);
+    let requested = std::cell::Cell::new(false);
+    let aborted = || {
+        let stop = (abort.borrow_mut())();
+        requested.set(requested.get() || stop);
+        stop
+    };
+    let info = progressive::probe(&mut input, &mut || aborted()).map_err(progressive_error)?;
+    let mut scaler = RowScaler::new(i32::from(info.width), i32::from(info.height), config.max_width, config.max_height)
+        .ok_or(ConvertError::TooLarge)?;
+    let out_height = scaler.out_height();
+    let mut encoder = RowEncoder::new(out, scaler.out_width(), out_height, config.one_bit)?;
+    let height = u32::from(info.height);
+    let (mut source_rows, mut output_rows) = (0u32, 0usize);
+    let mut write_error = None;
+    let decoded = progressive::decode(&mut input, &info, &mut || aborted(), &mut |y, gray, width, rows, stride| {
+        if u32::from(y) != source_rows
+            || width != info.width
+            || stride < width
+            || source_rows > height
+            || u32::from(rows) > height - source_rows
+        {
+            return false;
+        }
+        for row in 0..usize::from(rows) {
+            if aborted() {
+                return false;
+            }
+            let line = &gray[row * usize::from(stride)..][..usize::from(width)];
+            // The scaler can finish before the last source row.
+            if output_rows < out_height
+                && !scaler.accumulate(line, &mut |mean| {
+                    if output_rows >= out_height || aborted() {
+                        return false;
+                    }
+                    if let Err(error) = encoder.write_row(out, mean) {
+                        write_error = Some(error);
+                        return false;
+                    }
+                    output_rows += 1;
+                    true
+                })
+            {
+                return false;
+            }
+            source_rows += 1;
+        }
+        true
+    });
+    if let Some(error) = write_error {
+        return Err(error.into());
+    }
+    if requested.get() {
+        return Err(ConvertError::Aborted);
+    }
+    match decoded {
+        Ok(()) if source_rows == height && output_rows == out_height => Ok(()),
+        Ok(()) => Err(ConvertError::Progressive(ProgressiveError::InvalidData)),
+        Err(error) => Err(progressive_error(error)),
+    }
+}
+
+fn progressive_error(error: ProgressiveError) -> ConvertError {
+    match error {
+        ProgressiveError::Aborted => ConvertError::Aborted,
+        error => ConvertError::Progressive(error),
+    }
+}
+
 /// Converts an image of any supported format, recognised by its first bytes, into the BMP the
 /// reader draws.
 pub fn convert_image<R: Read + Seek, W: Write>(
@@ -299,6 +462,20 @@ pub fn convert_image<R: Read + Seek, W: Write>(
     input.seek(SeekFrom::Start(0))?;
     match detect_format(&head[..count]) {
         Some(ImageFormat::Bmp) => convert_bmp(input, out, config, should_abort),
+        Some(ImageFormat::Jpeg) if config.progressive_jpeg => {
+            // The marker walk gives up on a request to stop; report that as a cancellation.
+            let mut requested = false;
+            let kind = select_jpeg(&mut input, &mut || {
+                requested = requested || should_abort();
+                requested
+            })?;
+            match kind {
+                Some(JpegKind::Baseline) => convert_jpeg(input, out, config, should_abort),
+                Some(JpegKind::Progressive) => convert_progressive_jpeg(input, out, config, should_abort),
+                None if requested => Err(ConvertError::Aborted),
+                None => Err(ConvertError::Unsupported),
+            }
+        }
         Some(ImageFormat::Jpeg) => convert_jpeg(input, out, config, should_abort),
         Some(ImageFormat::Png) | None => Err(ConvertError::Unsupported),
     }
