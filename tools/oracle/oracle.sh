@@ -4,7 +4,8 @@
 #   oracle.sh build            build reader-test and papyrix-screens out of tree
 #   oracle.sh screens          render all UI scenes to out/oracle/screens/<profile>/*.pgm
 #   oracle.sh pages BOOK       dump laid-out pages of a book to out/oracle/pages/<name>/
-#   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books
+#   oracle.sh golden           regenerate testdata/golden/pages/*.txt from testdata/books (reader-test
+#                              with the real image converters: pictures are placed and listed)
 #   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
 #   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
 #   oracle.sh images           convert (BMP, JPEG) and draw testdata/images with C++ -> testdata/golden/images
@@ -26,6 +27,12 @@ build() {
   cmake --build "$BUILD/reader-test" --parallel "$JOBS"
   cmake -S "$CPP/tools/screens" -B "$BUILD/screens" -DCMAKE_BUILD_TYPE=Release >/dev/null
   cmake --build "$BUILD/screens" --parallel "$JOBS"
+}
+
+# reader-test with the image converters of the firmware instead of its stubs (tools/oracle/reader).
+build_reader() {
+  cmake -S "$ROOT/tools/oracle/reader" -B "$BUILD/reader" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
+  cmake --build "$BUILD/reader" --parallel "$JOBS" | tail -2
 }
 
 case "${1:-}" in
@@ -51,16 +58,18 @@ case "${1:-}" in
     "$BUILD/reader-test/reader-test" --dump "$book" "$OUT/pages/$name"
     ;;
   golden)
-    [ -x "$BUILD/reader-test/reader-test" ] || build
+    build_reader
     rm -rf "$ROOT/testdata/golden/pages"
     mkdir -p "$ROOT/testdata/golden/pages"
     for book in "$ROOT"/testdata/books/*; do
       # The C++ reader-test tool has no support for zipped FB2; the Rust tests compare the
       # zipped book with the plain one.
       case "$book" in *.zip) continue ;; esac
+      # Folders (hostile/) hold damaged files, not books with a layout.
+      [ -f "$book" ] || continue
       cache="$(mktemp -d)"
       # The cache path differs per run and per host; keep only the layout.
-      "$BUILD/reader-test/reader-test" --dump "$book" "$cache" 2>/dev/null \
+      "$BUILD/reader/reader-test" --dump "$book" "$cache" 2>/dev/null \
         | sed -E 's# -> /.*$##' > "$ROOT/testdata/golden/pages/$(basename "$book").txt"
       rm -rf "$cache"
       echo "$(basename "$book"): $(grep -c -- '--- Page' "$ROOT/testdata/golden/pages/$(basename "$book").txt") pages"
