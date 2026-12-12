@@ -17,7 +17,7 @@ mod scale;
 pub use bmp::{BmpError, BmpReader, MAX_HEIGHT, MAX_WIDTH, row_size, write_header};
 pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
-    convert_progressive_jpeg, detect_format, is_progressive_or_arithmetic, select_jpeg,
+    convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
 pub use dither::{
     Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance, quantize_1bit, quantize_simple, rgb_to_gray,

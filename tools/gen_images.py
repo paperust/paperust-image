@@ -131,6 +131,36 @@ def write_jpegs(out):
     (out / "jpeg_progressive_truncated.jpg").write_bytes(progressive[: len(progressive) * 3 // 4])
 
 
+def write_jpeg440(out):
+    """4:4:0 (vertical chroma subsampling), which Pillow cannot write: made by libjpeg-turbo's
+    cjpeg, with djpeg's luma as an independent reference. Skipped without the tools; run under
+    `nix shell nixpkgs#libjpeg_turbo`."""
+    import shutil
+    import subprocess
+
+    if not (shutil.which("cjpeg") and shutil.which("djpeg")):
+        print("cjpeg/djpeg not found: 4:4:0 images kept as they are")
+        return
+    sample = ["cjpeg", "-quality", "88", "-sample", "1x2,1x1,1x1"]
+    photo_ppm = bmp_to_ppm((out / "photo24.bmp").read_bytes())
+    (out / "jpeg440.jpg").write_bytes(subprocess.run(sample, input=photo_ppm, capture_output=True, check=True).stdout)
+    white = b"P6\n64 48\n255\n" + b"\xff" * (64 * 48 * 3)
+    (out / "jpeg440_white.jpg").write_bytes(subprocess.run(sample, input=white, capture_output=True, check=True).stdout)
+    reference = subprocess.run(
+        ["djpeg", "-grayscale", "-pnm"], input=(out / "jpeg440.jpg").read_bytes(), capture_output=True, check=True
+    )
+    (out / "jpeg440.y.pgm").write_bytes(reference.stdout)
+
+
+def bmp_to_ppm(data):
+    """A binary PPM of a 24-bit bottom-up BMP as `bmp()` writes it."""
+    offset, width, height = struct.unpack_from("<I", data, 10)[0], *struct.unpack_from("<ii", data, 18)
+    row_size = (width * 3 + 3) // 4 * 4
+    rows = [data[offset + r * row_size : offset + r * row_size + width * 3] for r in range(height)][::-1]
+    pixels = b"".join(b"".join(row[x * 3 : x * 3 + 3][::-1] for x in range(width)) for row in rows)
+    return f"P6\n{width} {height}\n255\n".encode() + pixels
+
+
 def main():
     out = (
         Path(sys.argv[1])
@@ -158,6 +188,7 @@ def main():
     (out / "rgba32.bmp").write_bytes(bmp(w, h, 32, rows))
 
     write_jpegs(out)
+    write_jpeg440(out)
 
     for path in sorted(out.iterdir()):
         print(f"{path.name}: {path.stat().st_size} bytes")

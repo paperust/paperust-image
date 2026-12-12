@@ -238,18 +238,43 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
     if info.width > MAX_JPEG_WIDTH || info.height > MAX_JPEG_HEIGHT {
         return Err(ConvertError::TooLarge);
     }
-    let (width, height) = (usize::from(info.width), usize::from(info.height));
-    let (mcu_width, mcu_height) = (usize::from(info.mcu_width), usize::from(info.mcu_height));
-    if width * mcu_height > MAX_MCU_ROW_BYTES {
+    if usize::from(info.width) * usize::from(info.mcu_height) > MAX_MCU_ROW_BYTES {
         return Err(ConvertError::TooLarge);
     }
 
     let mut scaler = RowScaler::new(i32::from(info.width), i32::from(info.height), config.max_width, config.max_height)
         .ok_or(ConvertError::TooLarge)?;
     let mut encoder = RowEncoder::new(out, scaler.out_width(), scaler.out_height(), config.one_bit)?;
+    decode_jpeg_rows(&mut decoder, should_abort, &mut |row| {
+        // After the last output row the scaler takes no more; that is not an error.
+        let mut written = Ok(());
+        scaler.accumulate(row, &mut |mean| {
+            written = encoder.write_row(out, mean);
+            written.is_ok()
+        });
+        written.map_err(ConvertError::from)
+    })?;
+    // As in C++, a request that came during the last rows still fails the conversion.
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    Ok(())
+}
+
+/// Decodes the luma of a baseline JPEG row by row, top first, one row of MCUs at a time (at
+/// most 64 KiB), and hands every row of the image width to `row`.
+pub fn decode_jpeg_rows<R: Read>(
+    decoder: &mut JpegDecoder<R>,
+    should_abort: &mut dyn FnMut() -> bool,
+    row: &mut dyn FnMut(&[u8]) -> Result<(), ConvertError>,
+) -> Result<(), ConvertError> {
+    let info = decoder.info();
+    let (width, height) = (usize::from(info.width), usize::from(info.height));
+    let (mcu_width, mcu_height) = (usize::from(info.mcu_width), usize::from(info.mcu_height));
+    if width * mcu_height > MAX_MCU_ROW_BYTES {
+        return Err(ConvertError::TooLarge);
+    }
     let mut rows = vec![0u8; width * mcu_height];
-    let blocks_per_row = mcu_width / 8;
-    let mut written = Ok(());
     for mcu_y in 0..usize::from(info.mcus_per_col) {
         if should_abort() {
             return Err(ConvertError::Aborted);
@@ -264,29 +289,21 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
                     if x >= width {
                         continue;
                     }
-                    // C++ numbers blocks row by row, but picojpeg stores the lower block of a
-                    // 4:4:0 MCU at 128, not 64: those images get black lower halves of MCUs in
-                    // C++, and here too until the owner decides otherwise.
-                    let block = (block_y / 8) * blocks_per_row + block_x / 8;
-                    rows[block_y * width + x] = luma[block * 64 + (block_y % 8) * 8 + block_x % 8];
+                    // picojpeg keeps the blocks of an MCU at 64 bytes across and 128 down,
+                    // whatever the sampling. The C++ converter numbers them row by row instead,
+                    // which puts the lower block of a 4:4:0 MCU at 64, an unused block: black
+                    // lower halves of every MCU row (fixed here, owner's decision 2026-12-12).
+                    let block = (block_y / 8) * 128 + (block_x / 8) * 64;
+                    rows[block_y * width + x] = luma[block + (block_y % 8) * 8 + block_x % 8];
                 }
             }
             if mcu_x & 3 == 3 && should_abort() {
                 return Err(ConvertError::Aborted);
             }
         }
-        for row in rows.chunks_exact(width).take(height.saturating_sub(mcu_y * mcu_height)) {
-            // After the last output row the scaler takes no more; that is not an error.
-            scaler.accumulate(row, &mut |mean| {
-                written = encoder.write_row(out, mean);
-                written.is_ok()
-            });
-            std::mem::replace(&mut written, Ok(()))?;
+        for line in rows.chunks_exact(width).take(height.saturating_sub(mcu_y * mcu_height)) {
+            row(line)?;
         }
-    }
-    // As in C++, a request that came during the last rows still fails the conversion.
-    if should_abort() {
-        return Err(ConvertError::Aborted);
     }
     Ok(())
 }

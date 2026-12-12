@@ -409,3 +409,34 @@ fn the_decoder_reports_the_frame() {
     assert_eq!((gray.scan_type, gray.mcu_width, gray.mcus_per_row), (paperust_image::ScanType::Grayscale, 8, 33));
     assert!(paperust_image::JpegDecoder::new(Cursor::new(b"not a jpeg".to_vec())).is_err());
 }
+
+/// 4:4:0 (two luma blocks one above the other per MCU), made by libjpeg-turbo: picojpeg's luma
+/// against djpeg's. The C++ converter takes the lower block from the wrong place and draws
+/// black stripes; this port does not.
+#[test]
+fn vertically_subsampled_jpegs_decode_whole() {
+    let mut decoder = paperust_image::JpegDecoder::new(Cursor::new(image("jpeg440.jpg"))).unwrap();
+    assert_eq!(decoder.info().scan_type, paperust_image::ScanType::YH1V2);
+    let mut luma = Vec::new();
+    paperust_image::decode_jpeg_rows(&mut decoder, &mut || false, &mut |row| {
+        luma.extend_from_slice(row);
+        Ok(())
+    })
+    .unwrap();
+    let reference = image("jpeg440.y.pgm");
+    let reference = &reference[reference.len() - 180 * 120..];
+    assert_eq!(luma.len(), reference.len());
+    let differences: Vec<u8> = luma.iter().zip(reference).map(|(a, b)| a.abs_diff(*b)).collect();
+    let largest = *differences.iter().max().unwrap();
+    let mean = differences.iter().map(|&d| f64::from(d)).sum::<f64>() / differences.len() as f64;
+    // picojpeg's Winograd IDCT and libjpeg's differ by rounding only.
+    assert!(largest <= 8 && mean < 1.0, "largest difference {largest}, mean {mean:.2}");
+
+    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
+    let mut out = Vec::new();
+    paperust_image::convert_image(Cursor::new(image("jpeg440_white.jpg")), &mut out, &config, &mut || false).unwrap();
+    let row_bytes = paperust_image::row_size(64, 2);
+    for (y, row) in out[70..].chunks(row_bytes).enumerate() {
+        assert!(row[..16].iter().all(|&byte| byte == 0xFF), "row {y} of a white image is white");
+    }
+}
