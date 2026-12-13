@@ -8,6 +8,7 @@
 #                              with the real image converters: pictures are placed and listed)
 #   oracle.sh epd-trace        regenerate testdata/golden/epd/*.trace from the C++ panel drivers
 #   oracle.sh gfx              export built-in fonts to assets/fonts and render testdata/golden/gfx
+#                              and the UI element scenes testdata/golden/ui
 #   oracle.sh images           convert (BMP, JPEG) and draw testdata/images with C++ -> testdata/golden/images
 #   oracle.sh hyphen           export hyphenation tries to assets/hyphenation and reference breaks
 #   oracle.sh text             reference results of text helpers (NFC, Arabic and Thai shaping) -> testdata/golden/text
@@ -99,6 +100,9 @@ case "${1:-}" in
     mkdir -p "$ROOT/assets/fonts" "$ROOT/testdata/golden/gfx"
     "$BUILD/gfx/gfx_oracle" fonts "$ROOT/assets/fonts"
     "$BUILD/gfx/gfx_oracle" text "$ROOT/testdata/golden/gfx"
+    rm -rf "$ROOT/testdata/golden/ui"
+    mkdir -p "$ROOT/testdata/golden/ui"
+    "$BUILD/gfx/ui_oracle" "$ROOT/testdata/golden/ui"
     ;;
   images)
     cmake -S "$ROOT/tools/oracle/image" -B "$BUILD/image" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
