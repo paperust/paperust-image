@@ -98,6 +98,19 @@ case "${1:-}" in
     g++ -std=c++20 -O1 -DTEST_BUILD -I"$CPP/lib/EInkDisplay/include" \
       "$ROOT/tools/oracle/probe_trace.cpp" "$CPP/lib/EInkDisplay/src/X3DisplayProbeClassifier.cpp" -o "$BUILD/epd/probe_trace"
     "$BUILD/epd/probe_trace" > "$ROOT/testdata/golden/epd/probe.trace"
+    # Display.cpp of the ESP32-C3 image (SSD1677 on X4, UC8253 on X3) on the mocks of the C++ tests.
+    g++ -std=c++20 -O1 -DTEST_BUILD -DPAPYRIX_TARGET_XTEINK_C3=1 -DEINK_DISPLAY_SINGLE_BUFFER_MODE=1 \
+      -I"$CPP/lib/EInkDisplay/include" -I"$CPP/lib/EInkDisplay/src" -I"$CPP/test/mocks" -I"$CPP/test/common" \
+      -I"$CPP/lib/BoardSupport/include" -I"$CPP/lib/Logging/src" \
+      "$ROOT/tools/oracle/display_trace.cpp" "$CPP/lib/EInkDisplay/src/Display.cpp" \
+      "$CPP/lib/EInkDisplay/src/Uc8279X3Driver.cpp" "$CPP/lib/EInkDisplay/src/Uc8279SpiBus.cpp" \
+      "$CPP/lib/BoardSupport/src/HardwareIdentity.cpp" "$CPP/lib/BoardSupport/src/BoardProfiles.cpp" \
+      "$CPP/test/mocks/platform_stubs.cpp" -o "$BUILD/epd/display_trace"
+    # The log of the C++ code goes to the same output.
+    "$BUILD/epd/display_trace" | grep -v "^\[" > "$ROOT/testdata/golden/epd/ssd1677_x4.trace"
+    "$BUILD/epd/display_trace" x3 | grep -v "^\[" > "$ROOT/testdata/golden/epd/uc8253_x3.trace"
+    echo "ssd1677_x4.trace: $(wc -l < "$ROOT/testdata/golden/epd/ssd1677_x4.trace") lines"
+    echo "uc8253_x3.trace: $(wc -l < "$ROOT/testdata/golden/epd/uc8253_x3.trace") lines"
     echo "probe.trace: $(wc -l < "$ROOT/testdata/golden/epd/probe.trace") lines"
     ;;
   gfx)
