@@ -12,6 +12,7 @@
 #   oracle.sh images           convert (BMP, JPEG) and draw testdata/images with C++ -> testdata/golden/images
 #   oracle.sh hyphen           export hyphenation tries to assets/hyphenation and reference breaks
 #   oracle.sh text             reference results of text helpers (NFC, Arabic and Thai shaping) -> testdata/golden/text
+#   oracle.sh migrate          files of the C++ /.papyrix folder -> testdata/golden/migrate (paperust-migrate)
 #   oracle.sh cpp-tests        build and run the C++ unit tests (in the papyrix-reader tree)
 set -euo pipefail
 
@@ -75,6 +76,12 @@ case "${1:-}" in
       rm -rf "$cache"
       echo "$(basename "$book"): $(grep -c -- '--- Page' "$ROOT/testdata/golden/pages/$(basename "$book").txt") pages"
     done
+    ;;
+  migrate)
+    cmake -S "$ROOT/tools/oracle/migrate" -B "$BUILD/migrate" -DROOT="$CPP" -DCMAKE_BUILD_TYPE=Release >/dev/null
+    cmake --build "$BUILD/migrate" --parallel "$JOBS" | tail -2
+    rm -rf "$ROOT/testdata/golden/migrate"
+    "$BUILD/migrate/migrate_oracle" "$ROOT/testdata/golden/migrate"
     ;;
   epd-trace)
     mkdir -p "$BUILD/epd" "$ROOT/testdata/golden/epd"
