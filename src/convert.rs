@@ -6,6 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use crate::bmp::{BmpError, BmpReader, row_size, write_header};
 use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, rgb_to_gray};
 use crate::jpeg::{JpegDecoder, JpegError};
+use crate::pngle::{PngDecoder, PngError, PngHeader, PngSink};
 use crate::progressive::{self, ProgressiveError};
 use crate::scale::RowScaler;
 
@@ -55,7 +56,7 @@ pub enum ConvertError {
     Bmp(BmpError),
     Jpeg(JpegError),
     Progressive(ProgressiveError),
-    Png(png::DecodingError),
+    Png(PngError),
     /// A format or an encoding the converter does not handle: interlaced PNG, arithmetic-coded
     /// JPEG, progressive JPEG where it is switched off.
     Unsupported,
@@ -470,175 +471,219 @@ fn progressive_error(error: ProgressiveError) -> ConvertError {
 /// Largest PNG converted, as in C++.
 const MAX_PNG_WIDTH: u32 = 2048;
 const MAX_PNG_HEIGHT: u32 = 3072;
-/// Chunk data the PNG decoder may keep (EXIF, which it cannot skip). Its rows and inflate
-/// buffers (about 170 KiB at most) are not counted.
-const MAX_PNG_DECODER_BYTES: usize = 64 * 1024;
+/// The read buffer of `PngToBmpConverter`: a file whose bytes the decoder stops taking fails
+/// once this much is waiting.
+const PNG_READ_BUFFER: usize = 1024;
 
-/// The palette and transparency a PNG pixel is read with, as pngle reads them.
-struct PngPixels<'a> {
-    color_type: u8,
-    depth: u8,
-    channels: usize,
-    palette: &'a [u8],
-    trns: Option<&'a [u8]>,
+/// `PngContext` of `PngToBmpConverter`: the callbacks of the decoder, turning pixels into rows
+/// of gray and rows into the BMP.
+struct PngTarget<'a, W: Write> {
+    out: &'a mut W,
+    config: ConvertConfig,
+    should_abort: &'a mut dyn FnMut() -> bool,
+    source_width: u32,
+    scaler: Option<RowScaler>,
+    encoder: Option<RowEncoder>,
+    /// The row being drawn; empty until `init` succeeds.
+    row: Vec<u8>,
+    out_height: usize,
+    output_rows: usize,
+    header_written: bool,
+    init_failed: bool,
+    aborted: bool,
+    too_large: bool,
+    interlaced: bool,
+    write_error: Option<io::Error>,
 }
 
-impl PngPixels<'_> {
-    /// Sample `index` of a raw row: depths below 8 are packed from the high bits.
-    fn sample(&self, row: &[u8], index: usize) -> u16 {
-        match self.depth {
-            16 => u16::from_be_bytes([row[index * 2], row[index * 2 + 1]]),
-            8 => u16::from(row[index]),
-            depth => {
-                let bit = index * usize::from(depth);
-                let shift = 8 - usize::from(depth) - bit % 8;
-                u16::from((row[bit / 8] >> shift) & ((1 << depth) - 1))
-            }
+impl<W: Write> PngSink for PngTarget<'_, W> {
+    fn init(&mut self, header: &PngHeader) {
+        let (width, height) = (header.width, header.height);
+        self.source_width = width;
+        if width == 0 || height == 0 || width > MAX_PNG_WIDTH || height > MAX_PNG_HEIGHT {
+            // C++ only logs here; without row buffers the conversion cannot complete.
+            self.too_large = true;
+            return;
         }
-    }
-
-    /// The gray of pixel `x`, laid on white by its alpha, as `PngToBmpConverter` computes it from
-    /// pngle's RGBA. `None` for a palette index past the palette (pngle's error).
-    fn gray(&self, row: &[u8], x: usize) -> Option<u8> {
-        let mut v = [0u16; 4];
-        for (c, value) in v.iter_mut().enumerate().take(self.channels) {
-            *value = self.sample(row, x * self.channels + c);
+        if header.interlace != 0 {
+            // Deliberate difference: C++ takes every Adam7 pass for rows (see `convert_png`).
+            self.interlaced = true;
+            self.init_failed = true;
+            return;
         }
-        let indexed = self.color_type & 1 != 0;
-        let max = (1u32 << if indexed { 8 } else { self.depth }) - 1;
-        // pngle compares with the 16-bit values of tRNS; the `png` crate keeps only their low
-        // bytes below 16 bits per sample, which is all a valid file has there.
-        let is_trans = |v: &[u16], n: usize| {
-            self.trns.is_some_and(|trns| {
-                if self.depth == 16 {
-                    trns.len() >= n * 2
-                        && (0..n)
-                            .all(|i| u32::from(v[i]) == u32::from(trns[i * 2]) * 0x100 + u32::from(trns[i * 2 + 1]))
-                } else {
-                    trns.len() >= n && (0..n).all(|i| v[i] == u16::from(trns[i]))
-                }
-            })
+        let Some(scaler) = RowScaler::new(width as i32, height as i32, self.config.max_width, self.config.max_height)
+        else {
+            self.init_failed = true;
+            return;
         };
-        if self.color_type & 2 != 0 {
-            if indexed {
-                let index = usize::from(v[0]);
-                if index >= self.palette.len() / 3 {
-                    return None;
-                }
-                v[0] = u16::from(self.palette[index * 3]);
-                v[1] = u16::from(self.palette[index * 3 + 1]);
-                v[2] = u16::from(self.palette[index * 3 + 2]);
-                v[3] = self.trns.and_then(|trns| trns.get(index)).map_or(max as u16, |&alpha| u16::from(alpha));
-            } else if self.color_type & 4 == 0 {
-                v[3] = if is_trans(&v, 3) { 0 } else { max as u16 };
+        self.out_height = scaler.out_height();
+        match RowEncoder::new(self.out, scaler.out_width(), scaler.out_height(), self.config.one_bit) {
+            Ok(encoder) => {
+                self.encoder = Some(encoder);
+                self.header_written = true;
             }
-        } else {
-            v[3] = if self.color_type & 4 != 0 {
-                v[1]
-            } else if is_trans(&v, 1) {
-                0
-            } else {
-                max as u16
-            };
-            v[1] = v[0];
-            v[2] = v[0];
+            Err(error) => {
+                self.write_error = Some(error);
+                self.init_failed = true;
+                return;
+            }
         }
-        let scale = |value: u16| ((u32::from(value) * 255 + max / 2) / max) as u8;
-        let gray = u32::from(rgb_to_gray(scale(v[0]), scale(v[1]), scale(v[2])));
-        let alpha = u32::from(scale(v[3]));
-        Some(((gray * alpha + 255 * (255 - alpha)) / 255) as u8)
+        self.scaler = Some(scaler);
+        self.row = vec![0; width as usize];
+    }
+
+    fn draw(&mut self, x: u32, _y: u32, _w: u32, _h: u32, rgba: [u8; 4]) {
+        if self.init_failed || self.aborted || self.row.is_empty() {
+            return;
+        }
+        if x == 0 && (self.should_abort)() {
+            self.aborted = true;
+            return;
+        }
+        let gray = u32::from(rgb_to_gray(rgba[0], rgba[1], rgba[2]));
+        let alpha = u32::from(rgba[3]);
+        // Laid on white by the alpha.
+        let blended = ((gray * alpha + 255 * (255 - alpha)) / 255) as u8;
+        if let Some(pixel) = self.row.get_mut(x as usize) {
+            *pixel = blended;
+        }
+        if x + 1 != self.source_width {
+            return;
+        }
+        let (Some(scaler), Some(encoder)) = (self.scaler.as_mut(), self.encoder.as_mut()) else { return };
+        let (out, rows, error) = (&mut *self.out, &mut self.output_rows, &mut self.write_error);
+        scaler.accumulate(&self.row, &mut |mean| match encoder.write_row(out, mean) {
+            Ok(()) => {
+                *rows += 1;
+                true
+            }
+            Err(failure) => {
+                *error = Some(failure);
+                false
+            }
+        });
+        if self.write_error.is_some() {
+            self.init_failed = true;
+        }
     }
 }
 
-/// Converts a PNG, as `PngToBmpConverter` does with pngle: every pixel to gray by the lookup
-/// tables, laid on white by its alpha, then the same scaling, tone curve and dithering as every
-/// image. Rows are decoded one at a time. Interlaced PNG is refused: its rows only complete in
-/// the last pass, which would need the whole image in memory (the C++ converter treats each pass
-/// as rows and writes garbage).
-pub fn convert_png<R: Read + Seek, W: Write>(
+/// Reads into `buffer` until it is full or the input ends, as one `FsFile::read`.
+fn read_full(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match input.read(&mut buffer[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
+/// Converts a PNG, as `PngToBmpConverter` does with pngle: the decoder ([`crate::pngle`], a
+/// literal port of pngle 1.0.2) gives every pixel as RGBA; it goes to gray by the lookup tables,
+/// is laid on white by its alpha, and each completed row takes the same scaling, tone curve and
+/// dithering as every image. The file is read 1 KiB at a time through the same loop as in C++,
+/// so damaged files fail where C++ fails. Memory does not depend on the height: about 55 KiB of
+/// decoder, a source row and the output rows.
+///
+/// Interlaced PNG is refused as unsupported (a deliberate difference): its rows only complete
+/// in the last pass, which needs the whole image in memory; C++ takes the pixels of every pass
+/// for rows and writes stale row memory.
+pub fn convert_png<R: Read, W: Write>(
     mut input: R,
     out: &mut W,
     config: &ConvertConfig,
     should_abort: &mut dyn FnMut() -> bool,
 ) -> Result<(), ConvertError> {
-    let mut head = [0u8; 24];
-    if should_abort() {
-        return Err(ConvertError::Aborted);
-    }
-    input.read_exact(&mut head)?;
-    const SIGNATURE: [u8; 16] =
-        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
-    if head[..16] != SIGNATURE {
-        return Err(ConvertError::Unsupported);
-    }
-    let width = u32::from_be_bytes([head[16], head[17], head[18], head[19]]);
-    let height = u32::from_be_bytes([head[20], head[21], head[22], head[23]]);
-    if width == 0 || height == 0 || width > MAX_PNG_WIDTH || height > MAX_PNG_HEIGHT {
-        return Err(ConvertError::TooLarge);
-    }
-    input.seek(SeekFrom::Start(0))?;
-
-    // pngle skips text and colour profiles, so do the same instead of keeping them in memory;
-    // the limit bounds what is still kept (EXIF). Checksums are checked as pngle checks them:
-    // zlib's Adler-32 and the CRC of every chunk.
-    let mut options = png::DecodeOptions::default();
-    options.set_ignore_text_chunk(true);
-    options.set_ignore_iccp_chunk(true);
-    options.set_ignore_adler32(false);
-    options.set_skip_ancillary_crc_failures(false);
-    let mut decoder = png::Decoder::new_with_options(std::io::BufReader::new(input), options);
-    decoder.set_limits(png::Limits { bytes: MAX_PNG_DECODER_BYTES });
-    decoder.set_transformations(png::Transformations::IDENTITY);
-    let mut reader = decoder.read_info().map_err(ConvertError::Png)?;
-    let info = reader.info();
-    if info.interlaced {
-        return Err(ConvertError::Unsupported);
-    }
-    let palette = info.palette.as_deref().unwrap_or(&[]).to_vec();
-    let trns = info.trns.as_deref().map(<[u8]>::to_vec);
-    let pixels = PngPixels {
-        color_type: info.color_type as u8,
-        depth: info.bit_depth as u8,
-        channels: info.color_type.samples(),
-        palette: &palette,
-        trns: trns.as_deref(),
-    };
-
-    let mut scaler = RowScaler::new(width as i32, height as i32, config.max_width, config.max_height)
-        .ok_or(ConvertError::TooLarge)?;
-    let out_height = scaler.out_height();
-    let mut encoder = RowEncoder::new(out, scaler.out_width(), out_height, config.one_bit)?;
-    let mut gray = vec![0u8; width as usize];
-    let mut output_rows = 0usize;
-    for _ in 0..height {
+    let mut buffer = [0u8; PNG_READ_BUFFER];
+    let mut buffered = 0;
+    while buffered < 24 {
         if should_abort() {
             return Err(ConvertError::Aborted);
         }
-        let row = reader
-            .next_row()
-            .map_err(ConvertError::Png)?
-            .ok_or(ConvertError::Png(png::DecodingError::IoError(io::ErrorKind::UnexpectedEof.into())))?;
-        for (x, value) in gray.iter_mut().enumerate() {
-            *value = pixels.gray(row.data(), x).ok_or(ConvertError::Unsupported)?;
+        let count = read_full(&mut input, &mut buffer[buffered..24])?;
+        if count == 0 {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
-        let mut written = Ok(());
-        scaler.accumulate(&gray, &mut |mean| {
-            written = encoder.write_row(out, mean);
-            output_rows += 1;
-            written.is_ok()
-        });
-        written?;
+        buffered += count;
     }
-    // pngle reads the chunks after the image too; a file that simply ends there is fine.
-    match reader.finish() {
-        Err(png::DecodingError::IoError(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {}
-        result => result.map_err(ConvertError::Png)?,
+    const HEAD: [u8; 16] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n', 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
+    if buffer[..16] != HEAD {
+        return Err(ConvertError::Unsupported);
     }
-    if should_abort() {
+    let width = u32::from_be_bytes([buffer[16], buffer[17], buffer[18], buffer[19]]);
+    let height = u32::from_be_bytes([buffer[20], buffer[21], buffer[22], buffer[23]]);
+    if width == 0 || height == 0 || width > MAX_PNG_WIDTH || height > MAX_PNG_HEIGHT {
+        return Err(ConvertError::TooLarge);
+    }
+
+    let mut decoder = PngDecoder::new();
+    let mut target = PngTarget {
+        out,
+        config: *config,
+        should_abort,
+        source_width: 0,
+        scaler: None,
+        encoder: None,
+        row: Vec::new(),
+        out_height: 0,
+        output_rows: 0,
+        header_written: false,
+        init_failed: false,
+        aborted: false,
+        too_large: false,
+        interlaced: false,
+        write_error: None,
+    };
+    let mut failure = None;
+    loop {
+        let abort_requested = (target.should_abort)();
+        if target.aborted || target.init_failed || abort_requested {
+            target.aborted = target.aborted || abort_requested;
+            break;
+        }
+        let count = read_full(&mut input, &mut buffer[buffered..])?;
+        buffered += count;
+        match decoder.feed(&buffer[..buffered], &mut target) {
+            Ok(fed) => {
+                buffer.copy_within(fed..buffered, 0);
+                buffered -= fed;
+            }
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        if buffered == buffer.len() {
+            failure = Some(PngError::Incomplete);
+            break;
+        }
+    }
+    drop(decoder);
+
+    if target.aborted || (target.should_abort)() {
         return Err(ConvertError::Aborted);
     }
-    if output_rows != out_height {
+    if let Some(error) = target.write_error {
+        return Err(error.into());
+    }
+    if target.interlaced {
         return Err(ConvertError::Unsupported);
+    }
+    if target.too_large {
+        return Err(ConvertError::TooLarge);
+    }
+    if let Some(error) = failure {
+        return Err(ConvertError::Png(error));
+    }
+    if !target.header_written || target.init_failed || target.output_rows != target.out_height {
+        return Err(ConvertError::Png(PngError::Incomplete));
     }
     Ok(())
 }

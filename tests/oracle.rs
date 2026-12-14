@@ -15,7 +15,7 @@ fn testdata(path: &str) -> PathBuf {
 
 /// The conversions of the oracle (`CONVERSIONS` in `tools/oracle/image/main.cpp`): input,
 /// output, maximum width and height, one bit.
-const CONVERSIONS: [(&str, &str, i32, i32, bool); 47] = [
+const CONVERSIONS: [(&str, &str, i32, i32, bool); 90] = [
     ("photo24.bmp", "photo24.1bit", 150, 100, true),
     ("photo24.bmp", "photo24.2bit", 150, 100, false),
     ("palette8.bmp", "palette8.1bit", 150, 100, true),
@@ -63,12 +63,55 @@ const CONVERSIONS: [(&str, &str, i32, i32, bool); 47] = [
     ("png_interlaced.png", "png_interlaced.2bit", 0, 0, false),
     ("png_truncated.png", "png_truncated.2bit", 0, 0, false),
     ("png_too_wide.png", "png_too_wide.2bit", 0, 0, false),
+    ("png_gray2.png", "png_gray2.2bit", 0, 0, false),
+    ("png_gray2.png", "png_gray2.1bit", 60, 40, true),
+    ("png_rgb16.png", "png_rgb16.2bit", 0, 0, false),
+    ("png_rgba16.png", "png_rgba16.2bit", 0, 0, false),
+    ("png_rgba16.png", "png_rgba16.1bit", 40, 30, true),
+    ("png_gray_alpha16.png", "png_gray_alpha16.2bit", 0, 0, false),
+    ("png_palette1.png", "png_palette1.2bit", 0, 0, false),
+    ("png_palette2.png", "png_palette2.2bit", 0, 0, false),
+    ("png_palette8.png", "png_palette8.2bit", 0, 0, false),
+    ("png_palette8.png", "png_palette8.1bit", 50, 50, true),
+    ("png_trns_before_plte.png", "png_trns_before_plte.2bit", 0, 0, false),
+    ("png_gray16_trns.png", "png_gray16_trns.2bit", 0, 0, false),
+    ("png_rgb16_trns.png", "png_rgb16_trns.2bit", 0, 0, false),
+    ("png_gray4_trns.png", "png_gray4_trns.2bit", 0, 0, false),
+    ("png_plte_rgb.png", "png_plte_rgb.2bit", 0, 0, false),
+    ("png_gama.png", "png_gama.2bit", 0, 0, false),
+    ("png_split_idat.png", "png_split_idat.2bit", 0, 0, false),
+    ("png_stored.png", "png_stored.2bit", 150, 100, false),
+    ("png_fixed.png", "png_fixed.2bit", 150, 100, false),
+    ("png_no_iend.png", "png_no_iend.2bit", 0, 0, false),
+    ("png_trailing.png", "png_trailing.2bit", 0, 0, false),
+    ("png_one_pixel.png", "png_one_pixel.2bit", 0, 0, false),
+    ("png_one_pixel.png", "png_one_pixel.1bit", 0, 0, true),
+    ("png_largest.png", "png_largest.1bit", 150, 100, true),
+    ("png_bomb.png", "png_bomb.2bit", 0, 0, false),
+    ("png_zlib_trailing_short.png", "png_zlib_trailing_short.2bit", 0, 0, false),
+    ("png_zlib_trailing_long.png", "png_zlib_trailing_long.2bit", 0, 0, false),
+    ("png_crc.png", "png_crc.2bit", 0, 0, false),
+    ("png_crc_iend.png", "png_crc_iend.2bit", 0, 0, false),
+    ("png_adler.png", "png_adler.2bit", 0, 0, false),
+    ("png_filter.png", "png_filter.2bit", 0, 0, false),
+    ("png_index.png", "png_index.2bit", 0, 0, false),
+    ("png_zero_idat.png", "png_zero_idat.2bit", 0, 0, false),
+    ("png_huge.png", "png_huge.2bit", 0, 0, false),
+    ("png_too_tall.png", "png_too_tall.2bit", 0, 0, false),
+    ("png_depth.png", "png_depth.2bit", 0, 0, false),
+    ("png_color_type.png", "png_color_type.2bit", 0, 0, false),
+    ("png_compression.png", "png_compression.2bit", 0, 0, false),
+    ("png_no_plte.png", "png_no_plte.2bit", 0, 0, false),
+    ("png_gama_long.png", "png_gama_long.2bit", 0, 0, false),
+    ("png_cut_stream.png", "png_cut_stream.2bit", 0, 0, false),
+    ("png_trns_rgba.png", "png_trns_rgba.2bit", 0, 0, false),
+    ("png_interlaced_rgb16.png", "png_interlaced_rgb16.2bit", 0, 0, false),
 ];
 
 /// Conversions where the port refuses what C++ converts, on purpose: C++ treats each Adam7
 /// pass of an interlaced PNG as rows and writes them with stale row memory, so its output is
 /// garbage; the port says "unsupported" instead.
-const REFUSED_ON_PURPOSE: [&str; 1] = ["png_interlaced.2bit"];
+const REFUSED_ON_PURPOSE: [&str; 2] = ["png_interlaced.2bit", "png_interlaced_rgb16.2bit"];
 
 #[test]
 fn conversions_match_cpp_byte_for_byte() {
