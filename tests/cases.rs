@@ -286,7 +286,7 @@ fn fitted_sizes_of_jpeg_scaling() {
 }
 
 fn image(name: &str) -> Vec<u8> {
-    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/images/").to_string() + name).unwrap()
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/").to_string() + name).unwrap()
 }
 
 #[test]
@@ -381,11 +381,9 @@ fn the_marker_walk_refuses_damage_and_other_codings() {
 /// `ProgressiveJpegConverterTest`: an extreme reduction keeps the gray of a constant image.
 #[test]
 fn a_progressive_image_reduced_to_one_pixel_keeps_its_gray() {
-    let gray = std::fs::read(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../testdata/images/progressive-fixtures/gray-maximum.jpg"
-    ))
-    .unwrap();
+    let gray =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/progressive-fixtures/gray-maximum.jpg"))
+            .unwrap();
     for one_bit in [false, true] {
         let config = ConvertConfig { max_width: 1, max_height: 1, one_bit, progressive_jpeg: true };
         let mut out = Vec::new();

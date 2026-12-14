@@ -1,10 +1,34 @@
 [package]
 name = "paperust-image"
-description = "Images for the e-ink screen: BMP reading and writing, scaling and dithering by rows"
+description = "Streaming JPEG, PNG and BMP decoding to 1- and 2-bit BMPs for e-ink screens, row by row in bounded memory"
+keywords = ["jpeg", "png", "bmp", "dithering", "e-ink"]
+categories = ["multimedia::images", "embedded"]
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 rust-version.workspace = true
+# The test images, the goldens, the C++ oracles and the build tooling stay in the repository.
+include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
 
 [lints]
 workspace = true
+
+[workspace]
+resolver = "3"
+# fuzz/ is its own workspace, built with instrumentation by cargo-fuzz (`just fuzz`).
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/paperust/paperust-image"
+rust-version = "1.90"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

@@ -7,7 +7,7 @@ use std::io::{Cursor, Seek, SeekFrom};
 use paperust_image::{ProgressiveError, ProgressiveInfo, decode_progressive, probe_progressive};
 
 fn fixture(name: &str) -> Vec<u8> {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/images/progressive-fixtures/").to_string() + name;
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/progressive-fixtures/").to_string() + name;
     std::fs::read(&path).unwrap_or_else(|error| panic!("{path}: {error}"))
 }
 

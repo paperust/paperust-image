@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use paperust_image::{ConvertConfig, convert_image};
 
 fn testdata(path: &str) -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata")).join(path)
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata")).join(path)
 }
 
 /// The conversions of the oracle (`CONVERSIONS` in `tools/oracle/image/main.cpp`): input,
