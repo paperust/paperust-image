@@ -1,6 +1,4 @@
-# paperust-image. Host recipes run inside `nix develop`; the C++ oracle runs in Docker.
-
-cpp_dir := env("PAPYRIX_CPP", justfile_directory() / ".." / "papyrix-reader")
+# paperust-image. Host recipes run inside `nix develop`.
 
 default:
     @just --list
@@ -37,12 +35,3 @@ fuzz seconds="300" *targets=fuzz_targets:
     for target in {{targets}}; do printf '%-16s %s\n' $target "$(grep -E '^Done|^SUMMARY|panicked' logs/$target.log | head -1)"; done
     exit $status
 
-# C++ oracle in a Linux container: regenerate testdata/golden/images (see tools/oracle/oracle.sh).
-# The C++ sources are papyrix-reader next to this repository, or PAPYRIX_CPP.
-oracle *args="images":
-    docker build -q -t paperust-image-oracle -f docker/oracle.Dockerfile docker
-    docker run --rm \
-      -v "{{justfile_directory()}}":/work/repo \
-      -v "{{cpp_dir}}":/work/papyrix-reader:ro \
-      -e PAPYRIX_CPP=/work/papyrix-reader \
-      paperust-image-oracle tools/oracle/oracle.sh {{args}}

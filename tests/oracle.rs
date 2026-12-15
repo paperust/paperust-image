@@ -1,8 +1,9 @@
 //! Compares conversions with the C++ converters.
 //!
-//! `just oracle images` converts `testdata/images` with `ImageConverterFactory` of the C++
-//! firmware, built for the X4 Pro (progressive JPEG on), into `testdata/golden/images` and lists in `results.txt` which conversions
-//! succeeded. The same conversions here must give the same bytes, or fail where C++ failed.
+//! `testdata/golden/images` holds the conversions of `testdata/images` made once by
+//! `ImageConverterFactory` of the C++ firmware, built for the X4 Pro (progressive JPEG on), and
+//! `results.txt` lists which conversions succeeded; they are frozen snapshots now. The same
+//! conversions here must give the same bytes, or fail where C++ failed.
 
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -13,7 +14,7 @@ fn testdata(path: &str) -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata")).join(path)
 }
 
-/// The conversions of the oracle (`CONVERSIONS` in `tools/oracle/image/main.cpp`): input,
+/// The conversions of the snapshots (`CONVERSIONS` of the C++ program that made them): input,
 /// output, maximum width and height, one bit.
 const CONVERSIONS: [(&str, &str, i32, i32, bool); 90] = [
     ("photo24.bmp", "photo24.1bit", 150, 100, true),
@@ -141,7 +142,7 @@ fn conversions_match_cpp_byte_for_byte() {
     }
 }
 
-/// The cover reductions of the oracle (`REDUCTIONS` in `tools/oracle/image/main.cpp`).
+/// The cover reductions of the snapshots (`REDUCTIONS` of the C++ program that made them).
 const REDUCTIONS: [(&str, i32, i32); 6] = [
     ("photo24.full.1bit", 77, 50),
     ("jpeg_gray.1bit", 128, 65),
