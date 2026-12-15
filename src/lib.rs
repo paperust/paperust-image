@@ -6,8 +6,8 @@
 //! (pngle with its tinfl, and `PngToBmpConverter`),
 //! the tone curve and Atkinson dithering tuned to the panel, area-average scaling and the writer
 //! of the 1- and 2-bit BMPs the reader draws, and the reduction of covers to home-screen
-//! thumbnails (`PackedCoverReducer`). Output matches the C++ converters byte for byte
-//! (`tests/oracle.rs`).
+//! thumbnails (`PackedCoverReducer`). The conversions are compared with snapshots
+//! (`tests/snapshots.rs`).
 
 mod bmp;
 mod convert;
@@ -24,9 +24,7 @@ pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
     convert_png, convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
-pub use dither::{
-    Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance, quantize_1bit, quantize_simple, rgb_to_gray,
-};
+pub use dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance, quantize_1bit, quantize_simple};
 pub use jpeg::{ImageInfo, JpegDecoder, JpegError, ScanType};
 pub use pngle::PngError;
 pub use progressive::{

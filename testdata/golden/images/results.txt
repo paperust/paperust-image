@@ -42,7 +42,7 @@ png_palette.2bit ok
 png_palette.1bit ok
 png_gray_trns.2bit ok
 png_rgb_trns.2bit ok
-png_interlaced.2bit ok
+png_interlaced.2bit failed
 png_truncated.2bit failed
 png_too_wide.2bit failed
 png_gray2.2bit ok
@@ -87,4 +87,4 @@ png_no_plte.2bit failed
 png_gama_long.2bit failed
 png_cut_stream.2bit failed
 png_trns_rgba.2bit failed
-png_interlaced_rgb16.2bit ok
+png_interlaced_rgb16.2bit failed

@@ -30,7 +30,8 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
 - BMP (`BmpReader`, `convert_bmp`): uncompressed 1, 2 and 8 bits with a palette, 24 and 32 bits,
   bottom-up or top-down, read row by row; `write_header` and `RowEncoder` write the top-down 1-
   and 2-bit BMPs of the converters.
-- The tone curve (`adjust_pixel`), gray conversion (`rgb_to_gray`, `luminance`), quantization
+- The tone curve (`adjust_pixel`), gray conversion (`luminance`, BT.601 luma in fixed point:
+  `(77 * r + 150 * g + 29 * b) >> 8`, white stays 255), quantization
   and Atkinson error-diffusion dithering (`AtkinsonDitherer`, `Atkinson1BitDitherer`) tuned to
   the panel.
 - Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`).
@@ -80,6 +81,7 @@ All tools come from the Nix dev shell (`flake.nix`).
 ```sh
 nix develop -c just check      # cargo fmt --check, clippy -D warnings, tests
 nix develop -c just test       # tests only
+nix develop -c just bless      # rewrite the snapshots in testdata/golden/images
 nix develop -c just fuzz 60    # fuzz both targets for 60 s
 ```
 
@@ -104,21 +106,23 @@ without the sibling checkouts.
   the JPEGs depend on the libjpeg in Pillow and are committed.
 - `testdata/images/progressive-fixtures`: progressive JPEGs made with libjpeg-turbo and their
   decoded luma (`.y.pgm`), the fixtures of the C++ `ProgressiveJpegTest`.
-- `testdata/golden/images`: the output of the C++ converters of PapyriX, built for the X4 Pro
-  (progressive JPEG on): `<name>.1bit.bmp` and `<name>.2bit.bmp`, cover thumbnails
-  (`<name>.thumb<W>x<H>.bmp`), `results.txt` with the conversions the C++ code accepted, and
-  `images_*.pbm`, scenes of converted bitmaps drawn by the C++ `GfxRenderer`.
+- `testdata/golden/images`: snapshots of the conversions with progressive JPEG on:
+  `<name>.1bit.bmp` and `<name>.2bit.bmp`, cover thumbnails (`<name>.thumb<W>x<H>.bmp`),
+  `results.txt` with the conversions that succeed, and `images_*.pbm`, scenes of converted
+  bitmaps drawn by the renderer of paperust-gfx.
 
-`tests/oracle.rs` runs the same 90 conversions and compares the output byte for byte,
-or checks that a conversion fails where the C++ one failed, and compares the thumbnails.
-`tests/cases.rs` and `tests/progressive.rs` hold the cases of the C++ unit tests of the bitmap
-helpers, BMP conversion and progressive JPEG. The `images_*.pbm` frames are the reference of
-`tests/images.rs` in paperust-gfx.
+`tests/snapshots.rs` runs 90 conversions and compares the output byte for byte, or checks that a
+conversion fails where `results.txt` says so, and compares the thumbnails. `tests/cases.rs` and
+`tests/progressive.rs` hold the cases of the C++ unit tests of the bitmap helpers, BMP conversion
+and progressive JPEG. The `images_*.pbm` frames are the reference of `tests/images.rs` in
+paperust-gfx.
 
-The goldens in `testdata/golden/images` are frozen: they were made once by a C++ oracle on the code of
+The snapshots were first made by a C++ oracle on the code of
 [PapyriX](https://github.com/bigbag/papyrix-reader) (its program is in the history of this
-repository) and are now the project's own snapshots, with no generator in the tree (architecture
-review, D2). A change that alters the output updates them on purpose.
+repository) and are now the project's own, with no generator in the tree (architecture review,
+D2). A change that alters the output updates them on purpose: `nix develop -c just bless` writes
+the current output over the snapshots of this repository, and `just bless` in paperust rewrites
+the `images_*.pbm` frames here through `PAPERUST_IMAGE_DIR`.
 
 ## Fuzzing
 

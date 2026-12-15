@@ -4,7 +4,7 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, row_size, write_header};
-use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, rgb_to_gray};
+use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance};
 use crate::jpeg::{JpegDecoder, JpegError};
 use crate::pngle::{PngDecoder, PngError, PngHeader, PngSink};
 use crate::progressive::{self, ProgressiveError};
@@ -540,7 +540,7 @@ impl<W: Write> PngSink for PngTarget<'_, W> {
             self.aborted = true;
             return;
         }
-        let gray = u32::from(rgb_to_gray(rgba[0], rgba[1], rgba[2]));
+        let gray = u32::from(luminance(rgba[0], rgba[1], rgba[2]));
         let alpha = u32::from(rgba[3]);
         // Laid on white by the alpha.
         let blended = ((gray * alpha + 255 * (255 - alpha)) / 255) as u8;
@@ -583,7 +583,7 @@ fn read_full(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 }
 
 /// Converts a PNG, as `PngToBmpConverter` does with pngle: the decoder ([`crate::pngle`], a
-/// literal port of pngle 1.0.2) gives every pixel as RGBA; it goes to gray by the lookup tables,
+/// literal port of pngle 1.0.2) gives every pixel as RGBA; it goes to gray by [`luminance`],
 /// is laid on white by its alpha, and each completed row takes the same scaling, tone curve and
 /// dithering as every image. The file is read 1 KiB at a time through the same loop as in C++,
 /// so damaged files fail where C++ fails. Memory does not depend on the height: about 55 KiB of
