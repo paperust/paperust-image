@@ -2,15 +2,16 @@
 
 Images for e-ink screens, decoded as a stream: JPEG (baseline and progressive), PNG and BMP in,
 1- and 2-bit BMPs out, one row (or one band of rows) at a time, so that no image is ever whole in
-memory. Ported from the C++ firmware of the [PapyriX] e-reader and used by the [Paperust]
-firmware for book pictures, covers and home-screen thumbnails.
+memory. Part of the [Paperust] firmware, which uses it for book pictures, covers and home-screen
+thumbnails; the output is compared byte for byte with the image converters of the [PapyriX]
+firmware.
 
 ## Features
 
-- **JPEG**: baseline decoding one row of MCUs at a time (a port of picojpeg and
+- **JPEG**: baseline decoding one row of MCUs at a time (after picojpeg and
   `JpegToBmpConverter`), 4:4:4, 4:2:2, 4:2:0 and 4:4:0 sampling, grayscale, restart markers, EXIF;
   progressive decoding one band at a time (`ProgressiveJpeg`).
-- **PNG**: a streaming decoder (a port of pngle with its tinfl inflater, and
+- **PNG**: a streaming decoder (after pngle with its tinfl inflater, and
   `PngToBmpConverter`): every color type and bit depth, palettes, `tRNS`, gamma, Adam7 interlacing.
 - **BMP**: reading of uncompressed 1/2/8/24/32-bit files, writing of the 1- and 2-bit BMPs the reader draws.
 - The tone curve and Atkinson dithering tuned to the panel, area-average scaling into a box
@@ -34,7 +35,7 @@ size:
 Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
 checksums) end in an error, never in a panic or unbounded memory; `just fuzz` checks that.
 
-## Verified against the C++ firmware
+## Checked against the PapyriX converters
 
 `tests/oracle.rs` compares the output byte for byte with the C++ converters of the firmware built
 for the X4 Pro (progressive JPEG on): every image of `testdata/images` is converted to 1 and 2 bits
@@ -61,7 +62,7 @@ just oracle                  # regenerate the goldens (Docker)
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option. This is a port of parts of the PapyriX firmware (MIT, Copyright (c) 2026 Pavel
+at your option. It contains code derived from the PapyriX firmware (MIT, Copyright (c) 2026 Pavel
 Liashkov); see [NOTICE](NOTICE).
 
 [PapyriX]: https://github.com/bigbag/papyrix-reader
