@@ -75,13 +75,12 @@ fn convert(input: &str, output: &str) -> Result<(), ConvertError> {
 
 ## Building and testing
 
-All tools come from the Nix dev shell (`flake.nix`); the C++ oracle runs in Docker.
+All tools come from the Nix dev shell (`flake.nix`).
 
 ```sh
 nix develop -c just check      # cargo fmt --check, clippy -D warnings, tests
 nix develop -c just test       # tests only
 nix develop -c just fuzz 60    # fuzz both targets for 60 s
-just oracle                    # regenerate testdata/golden/images (Docker)
 ```
 
 The crate depends on no other Paperust repository and builds on its own, without the sibling
@@ -95,7 +94,7 @@ of this repository through `PAPERUST_IMAGE_DIR`.
 CI (`.github/workflows/check.yaml`) runs `nix develop -c just check` on this checkout alone,
 without the sibling checkouts.
 
-## Test data and oracles
+## Test data
 
 - `testdata/images`: BMPs, JPEGs and PNGs made by `tools/gen_images.py` (run it in the dev shell,
   which has Pillow: `nix develop -c python3 tools/gen_images.py`). They cover every input path:
@@ -116,10 +115,10 @@ or checks that a conversion fails where the C++ one failed, and compares the thu
 helpers, BMP conversion and progressive JPEG. The `images_*.pbm` frames are the reference of
 `tests/images.rs` in paperust-gfx.
 
-`just oracle` (default command `images`) builds `tools/oracle/image` from a `papyrix-reader`
-checkout next to the repositories (or `PAPYRIX_CPP`) in a Linux container
-(`docker/oracle.Dockerfile`) and rewrites `testdata/golden/images`. The goldens are committed, so
-`just check` needs no Docker.
+The goldens in `testdata/golden/images` are frozen: they were made once by a C++ oracle on the code of
+[PapyriX](https://github.com/bigbag/papyrix-reader) (its program is in the history of this
+repository) and are now the project's own snapshots, with no generator in the tree (architecture
+review, D2). A change that alters the output updates them on purpose.
 
 ## Fuzzing
 
@@ -153,7 +152,7 @@ Used by [paperust-formats](https://github.com/paperust/paperust-formats),
 - [Architecture: memory](https://paperust-site.paperust.workers.dev/developers/architecture/#memory)
 - [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
 - [Compared with other firmwares: images](https://paperust-site.paperust.workers.dev/differences/#images)
-- [Verification: oracles](https://paperust-site.paperust.workers.dev/developers/verification/#oracles)
+- [Verification: snapshots](https://paperust-site.paperust.workers.dev/developers/verification/#snapshots)
   and [fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
 - [License: third-party code](https://paperust-site.paperust.workers.dev/license/#third-party-code)
 - [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)

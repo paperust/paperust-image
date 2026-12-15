@@ -1,5 +1,5 @@
 {
-  description = "paperust-image: dev shell (build, tests, fuzzing; the C++ oracles run in Docker)";
+  description = "paperust-image: dev shell (build, tests, fuzzing)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
