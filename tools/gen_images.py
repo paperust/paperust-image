@@ -5,7 +5,7 @@ Three BMPs that cover the reader's input paths: 24-bit colour stored bottom-up, 
 256-entry palette stored top-down, and 32-bit colour stored bottom-up. They mix smooth gradients
 (dithering), hard edges and fine detail (scaling) and saturated colours (the gray formula).
 `just oracle images` converts and draws them with the C++ code; tests/oracle.rs in
-paperust-image and paperust-gfx compare the Rust output with that.
+paperust-image and tests/images.rs in paperust-gfx compare the Rust output with that.
 
 The JPEGs cover the decoder: every chroma sampling Pillow writes (4:4:4, 4:2:2, 4:2:0) at sizes
 that are no multiple of the MCU, grayscale, a large EXIF segment, restart markers, and damaged
