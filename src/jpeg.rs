@@ -4,9 +4,9 @@
 //!
 //! The arithmetic is C's: values stored in `int16` wrap, sums inside the IDCT descale are
 //! `int`, table offsets are `uint8`. Every such store is spelled out with `as`, so the output
-//! matches the C++ decoder byte for byte (`tests/snapshots.rs`). The Huffman value tables are
-//! all 256 entries long (C has 16 for DC): canonical tables never index past their code count, so
-//! this changes nothing, but no index into them needs a proof to be safe.
+//! matches its snapshots, first made by the C++ decoder (`tests/snapshots.rs`). The Huffman
+//! value tables are all 256 entries long (C has 16 for DC): canonical tables never index past
+//! their code count, so this changes nothing, but no index into them needs a proof to be safe.
 
 use std::io::{ErrorKind, Read};
 

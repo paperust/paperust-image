@@ -3,8 +3,8 @@
 //! `testdata/golden/images` holds the conversions of `testdata/images` and the cover thumbnails
 //! reduced from some of them, and `results.txt` lists which conversions succeed. They were made
 //! once by the C++ converters of PapyriX and are the project's own snapshots now. With the
-//! environment variable `PAPERUST_BLESS` set to anything but an empty string (`just bless`), the
-//! tests write their output over the snapshots instead of comparing.
+//! environment variable `PAPERUST_BLESS` set to `1` (`just bless`), the tests write their output
+//! over the snapshots instead of comparing.
 
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -16,7 +16,7 @@ fn testdata(path: &str) -> PathBuf {
 }
 
 fn blessing() -> bool {
-    std::env::var_os("PAPERUST_BLESS").is_some_and(|bless| !bless.is_empty())
+    std::env::var_os("PAPERUST_BLESS").is_some_and(|bless| bless == "1")
 }
 
 /// Compares an output with its snapshot `testdata/golden/images/<name>.bmp`, or writes it there
