@@ -1,70 +1,168 @@
 # paperust-image
 
-Images for e-ink screens, decoded as a stream: JPEG (baseline and progressive), PNG and BMP in,
-1- and 2-bit BMPs out, one row (or one band of rows) at a time, so that no image is ever whole in
-memory. Part of the [Paperust] firmware, which uses it for book pictures, covers and home-screen
-thumbnails; the output is compared byte for byte with the image converters of the [PapyriX]
-firmware.
+BMP, baseline and progressive JPEG and PNG decoding, with dithering and scaling row by row.
+
+The image converters of [Paperust](https://github.com/paperust/paperust), an independent project
+for [Xteink](https://www.xteink.com) e-paper readers. It turns a BMP, JPEG or PNG file into the
+1- or 2-bit BMP the reader draws, one row (or one band of rows) at a time, so memory depends on
+the image width and never on its height. [paperust-formats](https://github.com/paperust/paperust-formats)
+uses it for book pictures, covers and home-screen thumbnails;
+[paperust-gfx](https://github.com/paperust/paperust-gfx) and
+[paperust-app](https://github.com/paperust/paperust-app) read the converted BMPs with `BmpReader`,
+and [paperust-ui](https://github.com/paperust/paperust-ui) takes the thumbnail size from it.
 
 ## Features
 
-- **JPEG**: baseline decoding one row of MCUs at a time (after picojpeg and
-  `JpegToBmpConverter`), 4:4:4, 4:2:2, 4:2:0 and 4:4:0 sampling, grayscale, restart markers, EXIF;
-  progressive decoding one band at a time (`ProgressiveJpeg`).
-- **PNG**: a streaming decoder (after pngle with its tinfl inflater, and
-  `PngToBmpConverter`): every color type and bit depth, palettes, `tRNS`, gamma, Adam7 interlacing.
-- **BMP**: reading of uncompressed 1/2/8/24/32-bit files, writing of the 1- and 2-bit BMPs the reader draws.
-- The tone curve and Atkinson dithering tuned to the panel, area-average scaling into a box
-  (`fit_size`, `RowScaler`), and the reduction of covers to thumbnails (`PackedCoverReducer`).
-- `convert_image` detects the format and converts any input through `Read + Seek` to a
-  `Write`; every conversion can be cancelled through a callback.
+- `convert_image` recognises the format by its signature (`detect_format`) and converts any
+  `Read + Seek` input into a `Write`, scaled down to fit `ConvertConfig::max_width` and
+  `max_height`, black and white (`one_bit`) or four gray levels. Every conversion polls a
+  `should_abort` callback and ends with `ConvertError::Aborted` when it asks to stop.
+- Baseline JPEG (`JpegDecoder`, `convert_jpeg`): decoded one row of MCUs at a time, luma only;
+  4:4:4, 4:2:2, 4:2:0 and 4:4:0 sampling, grayscale, restart markers, EXIF and other segments
+  skipped.
+- Progressive JPEG (`decode_progressive`, `probe_progressive`, `convert_progressive_jpeg`): luma
+  decoded one band of block rows at a time, with a cursor in every scan instead of all
+  coefficients. `ConvertConfig::progressive_jpeg` switches it on; `select_jpeg` picks the decoder
+  by the frame marker. Arithmetic-coded and lossless JPEG are refused.
+- PNG (`convert_png`): a streaming decoder fed 1 KiB at a time; every color type and bit depth,
+  palettes and `tRNS`, laid on white by alpha. `gAMA` is read and has no effect. Interlaced PNG
+  is refused as `ConvertError::Unsupported`.
+- BMP (`BmpReader`, `convert_bmp`): uncompressed 1, 2 and 8 bits with a palette, 24 and 32 bits,
+  bottom-up or top-down, read row by row; `write_header` and `RowEncoder` write the top-down 1-
+  and 2-bit BMPs of the converters.
+- The tone curve (`adjust_pixel`), gray conversion (`rgb_to_gray`, `luminance`), quantization
+  and Atkinson error-diffusion dithering (`AtkinsonDitherer`, `Atkinson1BitDitherer`) tuned to
+  the panel.
+- Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`).
+- Cover thumbnails: `reduce_packed_cover` reduces a 1-bit cover to fit
+  `THUMBNAIL_MAX_WIDTH` x `THUMBNAIL_MAX_HEIGHT` (320 x 440), one output row at a time.
+- No dependencies.
 
-## `std` and memory
-
-The crate builds on `std` and has no dependencies and no `unsafe` code
-(`unsafe_code = "forbid"`). Memory is bounded by the image width, never by its height or file
-size:
+## Limits and security
 
 | Input | Limits |
 |---|---|
-| JPEG | at most 2048x3072 pixels for conversion; one row of MCUs, at most 64 KiB of luma |
-| Progressive JPEG | at most 512 KiB of file, 32 luma scans, 16 Huffman tables at a time |
-| PNG | at most 2048x3072 pixels; scanlines of at most 64 KiB; a 32 KiB inflate window; a 1 KiB read buffer |
-| BMP | at most 2048x3072 pixels; one source row at a time |
+| BMP | at most 2048 x 3072 pixels (`MAX_WIDTH`, `MAX_HEIGHT`); one source row at a time |
+| Baseline JPEG | at most 2048 x 3072 pixels converted; one row of MCUs, at most 64 KiB of luma (`MAX_MCU_ROW_BYTES`) |
+| Progressive JPEG | 20 x 20 to 2048 x 3072 pixels; at most 512 KiB of file (`MAX_FILE_BYTES`), read through a 512-byte window; 32 luma scans (`MAX_LUMA_SCANS`); 16 Huffman tables at a time (`TABLE_POOL`) |
+| PNG | at most 2048 x 3072 pixels (`MAX_PNG_WIDTH`, `MAX_PNG_HEIGHT`); scanlines of at most 64 KiB (`MAX_SCANLINE_BYTES`); a 32 KiB inflate dictionary; a 1 KiB read buffer |
 
-Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
-checksums) end in an error, never in a panic or unbounded memory; `just fuzz` checks that.
+- Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
+  checksums, too many scans) end in an error, never in a panic or unbounded memory.
+- The `jpeg` and `png` fuzz targets run the decoders and converters on generated input (see
+  [Fuzzing](#fuzzing)).
+- No `unsafe` code (`unsafe_code = "forbid"` in `[workspace.lints.rust]`), and no `unwrap`,
+  `expect` or `panic!` outside tests.
 
-## Checked against the PapyriX converters
+## Usage
 
-`tests/oracle.rs` compares the output byte for byte with the C++ converters of the firmware built
-for the X4 Pro (progressive JPEG on): every image of `testdata/images` is converted to 1 and 2 bits
-by both, and `testdata/golden/images/results.txt` lists which conversions the C++ code accepts.
+```rust
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Write};
 
-The goldens in `testdata/golden/images` are generated, never edited by hand: `just oracle` builds
-`tools/oracle/image` against the C++ sources of [papyrix-reader][PapyriX] (next to this
-repository, or `PAPYRIX_CPP`) in a Linux container and rewrites them. The same program also draws
-the converted bitmaps with the C++ `GfxRenderer` (`images_*.pbm`); those frames are the reference
-for the renderer of [paperust-gfx](https://github.com/paperust/paperust-gfx), whose tests read
-them from here.
+use paperust_image::{ConvertConfig, ConvertError, convert_image};
 
-The test images come from `tools/gen_images.py`: the BMPs and PNGs are byte-stable, the JPEGs
-depend on Pillow's libjpeg and are committed. `testdata/images/progressive-fixtures` holds
-progressive JPEGs made with libjpeg-turbo and their decoded luma (`.y.pgm`).
+/// Converts a picture into a 2-bit BMP that fits 464 x 765 pixels.
+fn convert(input: &str, output: &str) -> Result<(), ConvertError> {
+    let config = ConvertConfig { max_width: 464, max_height: 765, one_bit: false, progressive_jpeg: true };
+    let input = BufReader::new(File::open(input)?);
+    let mut output = BufWriter::new(File::create(output)?);
+    convert_image(input, &mut output, &config, &mut || false)?;
+    output.flush()?;
+    Ok(())
+}
+```
 
-## Development
+## Building and testing
+
+All tools come from the Nix dev shell (`flake.nix`); the C++ oracle runs in Docker.
 
 ```sh
-nix develop -c just check    # fmt, clippy -D warnings, tests
-nix develop -c just fuzz 60  # fuzz the JPEG and PNG decoders for 60 s each
-just oracle                  # regenerate the goldens (Docker)
+nix develop -c just check      # cargo fmt --check, clippy -D warnings, tests
+nix develop -c just test       # tests only
+nix develop -c just fuzz 60    # fuzz both targets for 60 s
+just oracle                    # regenerate testdata/golden/images (Docker)
 ```
+
+The crate depends on no other Paperust repository and builds on its own, without the sibling
+checkouts. If the shared Cargo configuration is installed in the parent directory, Cargo loads
+its patches, so the other checkouts must then be present; see
+[Development setup](https://github.com/paperust/paperust#development-setup) and
+[Library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories).
+Its tests read only its own `testdata`. paperust-gfx and paperust-app read the images and frames
+of this repository through `PAPERUST_IMAGE_DIR`.
+
+CI (`.github/workflows/check.yaml`) runs `nix develop -c just check` on this checkout alone,
+without the sibling checkouts.
+
+## Test data and oracles
+
+- `testdata/images`: BMPs, JPEGs and PNGs made by `tools/gen_images.py` (run it in the dev shell,
+  which has Pillow: `nix develop -c python3 tools/gen_images.py`). They cover every input path:
+  three BMP layouts, every JPEG sampling at sizes that are no multiple of the MCU, grayscale,
+  EXIF, restart markers, progressive files, every PNG color type and depth, transparency,
+  interlacing, and damaged, truncated and oversized files. The BMPs and PNGs are byte-stable;
+  the JPEGs depend on the libjpeg in Pillow and are committed.
+- `testdata/images/progressive-fixtures`: progressive JPEGs made with libjpeg-turbo and their
+  decoded luma (`.y.pgm`), the fixtures of the C++ `ProgressiveJpegTest`.
+- `testdata/golden/images`: the output of the C++ converters of PapyriX, built for the X4 Pro
+  (progressive JPEG on): `<name>.1bit.bmp` and `<name>.2bit.bmp`, cover thumbnails
+  (`<name>.thumb<W>x<H>.bmp`), `results.txt` with the conversions the C++ code accepted, and
+  `images_*.pbm`, scenes of converted bitmaps drawn by the C++ `GfxRenderer`.
+
+`tests/oracle.rs` runs the same 90 conversions and compares the output byte for byte,
+or checks that a conversion fails where the C++ one failed, and compares the thumbnails.
+`tests/cases.rs` and `tests/progressive.rs` hold the cases of the C++ unit tests of the bitmap
+helpers, BMP conversion and progressive JPEG. The `images_*.pbm` frames are the reference of
+`tests/images.rs` in paperust-gfx.
+
+`just oracle` (default command `images`) builds `tools/oracle/image` from a `papyrix-reader`
+checkout next to the repositories (or `PAPYRIX_CPP`) in a Linux container
+(`docker/oracle.Dockerfile`) and rewrites `testdata/golden/images`. The goldens are committed, so
+`just check` needs no Docker.
+
+## Fuzzing
+
+`fuzz/` is a separate cargo-fuzz workspace with two targets: `jpeg` (the baseline decoder alone,
+`convert_jpeg` at two sizes and `convert_image` with progressive JPEG on) and `png`
+(`convert_png` at full size and scaled).
+
+```sh
+nix develop -c just fuzz          # both targets for 300 s, in parallel
+nix develop -c just fuzz 60 png   # the named targets for 60 s
+```
+
+The recipe runs `cargo fuzz` on the stable `rustc` of the dev shell (`RUSTC_BOOTSTRAP=1`),
+without a sanitizer, with `-rss_limit_mb=256` and `-timeout=10`. The test images seed both
+targets; new inputs go to `fuzz/corpus/<target>`, findings to `fuzz/artifacts/<target>`, logs
+to `fuzz/logs`.
+
+## Paperust dependencies
+
+Depends on no other Paperust repository.
+
+Used by [paperust-formats](https://github.com/paperust/paperust-formats),
+[paperust-gfx](https://github.com/paperust/paperust-gfx),
+[paperust-ui](https://github.com/paperust/paperust-ui) and
+[paperust-app](https://github.com/paperust/paperust-app) (normal dependencies), and by
+[paperust-net](https://github.com/paperust/paperust-net) (dev dependency).
+
+## Documentation
+
+- [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
+- [Architecture: memory](https://paperust-site.paperust.workers.dev/developers/architecture/#memory)
+- [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
+- [Compared with other firmwares: images](https://paperust-site.paperust.workers.dev/differences/#images)
+- [Verification: oracles](https://paperust-site.paperust.workers.dev/developers/verification/#oracles)
+  and [fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
+- [License: third-party code](https://paperust-site.paperust.workers.dev/license/#third-party-code)
+- [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT)
-at your option. It contains code derived from the PapyriX firmware (MIT, Copyright (c) 2026 Pavel
-Liashkov); see [NOTICE](NOTICE).
-
-[PapyriX]: https://github.com/bigbag/papyrix-reader
-[Paperust]: https://github.com/paperust/paperust
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option. It contains code derived from PapyriX
+(https://github.com/bigbag/papyrix-reader, MIT, Copyright (c) 2026 Pavel Liashkov); see
+[NOTICE](NOTICE). The PNG decoder is derived from pngle 1.0.2 (MIT, kikuchan) and its inflater
+from tinfl of miniz 1.15 (public domain), the baseline JPEG decoder from picojpeg (public
+domain, Rich Geldreich).
