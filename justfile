@@ -12,6 +12,10 @@ check:
 test:
     cargo test --workspace
 
+# Rewrite the conversion snapshots in testdata/golden/images from the current code.
+bless:
+    PAPERUST_BLESS=1 cargo test --workspace
+
 fuzz_targets := "jpeg png"
 
 # cargo-fuzz wants nightly; RUSTC_BOOTSTRAP lets the stable rustc of the dev shell take its flags.

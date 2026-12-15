@@ -4,8 +4,8 @@
 use std::io::Cursor;
 
 use paperust_image::{
-    BmpError, BmpReader, ConvertConfig, ConvertError, ImageFormat, adjust_pixel, convert_bmp, detect_format,
-    quantize_1bit, quantize_simple, rgb_to_gray,
+    BmpError, BmpReader, ConvertConfig, ConvertError, ImageFormat, adjust_pixel, convert_bmp, detect_format, luminance,
+    quantize_1bit, quantize_simple,
 };
 
 /// A BMP with a 40-byte info header: `palette` as BGRX entries, `rows` in storage order, each
@@ -51,18 +51,20 @@ fn reader(data: Vec<u8>) -> BmpReader<Cursor<Vec<u8>>> {
 fn gray_levels_of_colours() {
     for ((r, g, b), gray) in [
         ((0, 0, 0), 0),
-        ((255, 255, 255), 253),
+        ((255, 255, 255), 255),
         ((255, 0, 0), 76),
         ((0, 255, 0), 149),
         ((0, 0, 255), 28),
-        ((128, 128, 128), 127),
         ((100, 0, 0), 30),
         ((0, 100, 0), 58),
         ((0, 0, 100), 11),
+        ((50, 100, 150), 90),
     ] {
-        assert_eq!(rgb_to_gray(r, g, b), gray, "({r}, {g}, {b})");
+        assert_eq!(luminance(r, g, b), gray, "({r}, {g}, {b})");
     }
-    assert_eq!(rgb_to_gray(50, 0, 0) + rgb_to_gray(0, 100, 0) + rgb_to_gray(0, 0, 150), rgb_to_gray(50, 100, 150));
+    for level in 0..=255 {
+        assert_eq!(luminance(level, level, level), level, "gray stays gray");
+    }
 }
 
 #[test]

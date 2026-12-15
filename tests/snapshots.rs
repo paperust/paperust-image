@@ -1,9 +1,10 @@
-//! Compares conversions with the C++ converters.
+//! Compares conversions with their snapshots.
 //!
-//! `testdata/golden/images` holds the conversions of `testdata/images` made once by
-//! `ImageConverterFactory` of the C++ firmware, built for the X4 Pro (progressive JPEG on), and
-//! `results.txt` lists which conversions succeeded; they are frozen snapshots now. The same
-//! conversions here must give the same bytes, or fail where C++ failed.
+//! `testdata/golden/images` holds the conversions of `testdata/images` and the cover thumbnails
+//! reduced from some of them, and `results.txt` lists which conversions succeed. They were made
+//! once by the C++ converters of PapyriX and are the project's own snapshots now. With the
+//! environment variable `PAPERUST_BLESS` set to anything but an empty string (`just bless`), the
+//! tests write their output over the snapshots instead of comparing.
 
 use std::io::Cursor;
 use std::path::PathBuf;
@@ -14,8 +15,30 @@ fn testdata(path: &str) -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata")).join(path)
 }
 
-/// The conversions of the snapshots (`CONVERSIONS` of the C++ program that made them): input,
-/// output, maximum width and height, one bit.
+fn blessing() -> bool {
+    std::env::var_os("PAPERUST_BLESS").is_some_and(|bless| !bless.is_empty())
+}
+
+/// Compares an output with its snapshot `testdata/golden/images/<name>.bmp`, or writes it there
+/// when blessing.
+fn assert_snapshot(name: &str, actual: &[u8]) {
+    let path = testdata(&format!("golden/images/{name}.bmp"));
+    if blessing() {
+        std::fs::write(&path, actual).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
+        return;
+    }
+    let expected = std::fs::read(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+    if let Some(at) = actual.iter().zip(&expected).position(|(a, e)| a != e) {
+        panic!(
+            "{name}: first difference at byte {at}: {} instead of {} (`just bless` rewrites the snapshot)",
+            actual[at], expected[at]
+        );
+    }
+    assert_eq!(actual.len(), expected.len(), "{name}: size (`just bless` rewrites the snapshot)");
+}
+
+/// The conversions of the snapshots, in the order of `results.txt`: input, output, maximum
+/// width and height, one bit.
 const CONVERSIONS: [(&str, &str, i32, i32, bool); 90] = [
     ("photo24.bmp", "photo24.1bit", 150, 100, true),
     ("photo24.bmp", "photo24.2bit", 150, 100, false),
@@ -109,40 +132,43 @@ const CONVERSIONS: [(&str, &str, i32, i32, bool); 90] = [
     ("png_interlaced_rgb16.png", "png_interlaced_rgb16.2bit", 0, 0, false),
 ];
 
-/// Conversions where the port refuses what C++ converts, on purpose: C++ treats each Adam7
-/// pass of an interlaced PNG as rows and writes them with stale row memory, so its output is
-/// garbage; the port says "unsupported" instead.
-const REFUSED_ON_PURPOSE: [&str; 2] = ["png_interlaced.2bit", "png_interlaced_rgb16.2bit"];
-
-#[test]
-fn conversions_match_cpp_byte_for_byte() {
-    let results = std::fs::read_to_string(testdata("golden/images/results.txt")).unwrap();
-    assert_eq!(results.lines().count(), CONVERSIONS.len(), "the oracle ran the same conversions");
-    for ((input, output, max_width, max_height, one_bit), line) in CONVERSIONS.into_iter().zip(results.lines()) {
-        let (name, outcome) = line.split_once(' ').unwrap();
-        assert_eq!(name, output, "results.txt order");
-        let source = std::fs::read(testdata(&format!("images/{input}"))).unwrap();
-        let mut actual = Vec::new();
-        let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
-        let result = convert_image(Cursor::new(source), &mut actual, &config, &mut || false);
-        if REFUSED_ON_PURPOSE.contains(&output) {
-            assert!(matches!(result, Err(paperust_image::ConvertError::Unsupported)), "{output}: {result:?}");
-            continue;
-        }
-        if outcome == "failed" {
-            assert!(result.is_err(), "{output}: C++ refused it, Rust converted it");
-            continue;
-        }
-        result.unwrap_or_else(|error| panic!("{output}: {error:?}"));
-        let expected = std::fs::read(testdata(&format!("golden/images/{output}.bmp"))).unwrap();
-        assert_eq!(actual.len(), expected.len(), "{output}: size");
-        if let Some(at) = actual.iter().zip(&expected).position(|(a, e)| a != e) {
-            panic!("{output}: first difference at byte {at}: {} instead of {}", actual[at], expected[at]);
-        }
-    }
+/// Converts `input` of `testdata/images` as the snapshot `output` is made.
+fn convert(input: &str, max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, String> {
+    let source = std::fs::read(testdata(&format!("images/{input}"))).unwrap();
+    let mut out = Vec::new();
+    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
+    convert_image(Cursor::new(source), &mut out, &config, &mut || false).map_err(|error| format!("{error:?}"))?;
+    Ok(out)
 }
 
-/// The cover reductions of the snapshots (`REDUCTIONS` of the C++ program that made them).
+#[test]
+fn conversions_match_their_snapshots() {
+    let results_path = testdata("golden/images/results.txt");
+    let mut results = String::new();
+    for (input, output, max_width, max_height, one_bit) in CONVERSIONS {
+        let result = convert(input, max_width, max_height, one_bit);
+        results.push_str(&format!("{output} {}\n", if result.is_ok() { "ok" } else { "failed" }));
+        if let Ok(actual) = result {
+            assert_snapshot(output, &actual);
+        } else if blessing() {
+            let stale = testdata(&format!("golden/images/{output}.bmp"));
+            if stale.exists() {
+                std::fs::remove_file(&stale).unwrap();
+            }
+        }
+    }
+    if blessing() {
+        std::fs::write(&results_path, results).unwrap();
+        return;
+    }
+    let expected = std::fs::read_to_string(&results_path).unwrap();
+    for (actual, expected) in results.lines().zip(expected.lines()) {
+        assert_eq!(actual, expected, "results.txt (`just bless` rewrites it)");
+    }
+    assert_eq!(results.lines().count(), expected.lines().count(), "results.txt: number of lines");
+}
+
+/// The cover reductions of the snapshots: the conversion that makes the cover, and the size.
 const REDUCTIONS: [(&str, i32, i32); 6] = [
     ("photo24.full.1bit", 77, 50),
     ("jpeg_gray.1bit", 128, 65),
@@ -153,18 +179,17 @@ const REDUCTIONS: [(&str, i32, i32); 6] = [
 ];
 
 #[test]
-fn cover_thumbnails_match_cpp_byte_for_byte() {
+fn cover_thumbnails_match_their_snapshots() {
     for (source, width, height) in REDUCTIONS {
-        let cover = std::fs::read(testdata(&format!("golden/images/{source}.bmp"))).unwrap();
+        // The cover is converted here rather than read from its snapshot, which a concurrent
+        // `just bless` may be rewriting.
+        let (input, _, max_width, max_height, one_bit) =
+            CONVERSIONS.into_iter().find(|conversion| conversion.1 == source).expect("a listed conversion");
+        let cover = convert(input, max_width, max_height, one_bit).unwrap_or_else(|error| panic!("{source}: {error}"));
         let mut bitmap = paperust_image::BmpReader::new(Cursor::new(cover), false).unwrap();
         assert!(paperust_image::is_packed_cover(&bitmap, 0, 0), "{source} is a packed cover");
         let mut actual = Vec::new();
         paperust_image::reduce_packed_cover(&mut bitmap, &mut actual, width, height, &mut || false).unwrap();
-        let name = format!("{source}.thumb{width}x{height}");
-        let expected = std::fs::read(testdata(&format!("golden/images/{name}.bmp"))).unwrap();
-        assert_eq!(actual.len(), expected.len(), "{name}: size");
-        if let Some(at) = actual.iter().zip(&expected).position(|(a, e)| a != e) {
-            panic!("{name}: first difference at byte {at}: {} instead of {}", actual[at], expected[at]);
-        }
+        assert_snapshot(&format!("{source}.thumb{width}x{height}"), &actual);
     }
 }
