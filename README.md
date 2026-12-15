@@ -45,7 +45,8 @@ The goldens in `testdata/golden/images` are generated, never edited by hand: `ju
 `tools/oracle/image` against the C++ sources of [papyrix-reader][PapyriX] (next to this
 repository, or `PAPYRIX_CPP`) in a Linux container and rewrites them. The same program also draws
 the converted bitmaps with the C++ `GfxRenderer` (`images_*.pbm`); those frames are the reference
-for the renderer of the firmware repository, whose tests read them from here.
+for the renderer of [paperust-gfx](https://github.com/paperust/paperust-gfx), whose tests read
+them from here.
 
 The test images come from `tools/gen_images.py`: the BMPs and PNGs are byte-stable, the JPEGs
 depend on Pillow's libjpeg and are committed. `testdata/images/progressive-fixtures` holds
