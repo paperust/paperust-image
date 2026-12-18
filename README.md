@@ -5,10 +5,10 @@ BMP, baseline and progressive JPEG and PNG decoding, with dithering and scaling 
 The image converters of [Paperust](https://github.com/paperust/paperust), an independent project
 for [Xteink](https://www.xteink.com) e-paper readers. It turns a BMP, JPEG or PNG file into the
 1- or 2-bit BMP the reader draws, one row (or one band of rows) at a time, so memory depends on
-the image width and never on its height. [paperust-formats](https://github.com/paperust/paperust-formats)
-uses it for book pictures, covers and home-screen thumbnails;
-[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) and
-[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) read the converted BMPs with `BmpReader`,
+the image width and never on its height.
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) uses it for the
+pictures of books, covers and home-screen thumbnails, and reads the converted BMPs with
+`BmpReader`, as [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx) does,
 and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) takes the thumbnail size from it.
 
 ## Features
@@ -144,8 +144,7 @@ to `fuzz/logs`.
 
 Depends on no other Paperust repository.
 
-Used by [paperust-formats](https://github.com/paperust/paperust-formats),
-[paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
+Used by [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/paperust-gfx),
 [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust-ui) and
 [paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app) (normal dependencies), and by
 [paperust-net](https://github.com/paperust/paperust-net) (dev dependency).
