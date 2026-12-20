@@ -3,7 +3,9 @@
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
+use crate::convert::ConvertError;
 use crate::dither::{AtkinsonDitherer, adjust_pixel, luminance, quantize_simple};
+use crate::pipeline::{RowSource, SourceInfo};
 
 /// Largest image read, as in C++; also bounds every row buffer.
 pub const MAX_WIDTH: i32 = 2048;
@@ -315,6 +317,37 @@ impl<R: Read + Seek> BmpReader<R> {
         if let Some(ditherer) = self.ditherer.as_mut() {
             ditherer.reset();
         }
+        Ok(())
+    }
+}
+
+/// The rows of a BMP as gray ([`BmpReader::read_gray_row`]), top first, for the
+/// [`crate::Pipeline`]: one stored row in memory.
+pub struct BmpRows<R> {
+    reader: BmpReader<R>,
+    raw: Vec<u8>,
+    y: i32,
+}
+
+impl<R: Read + Seek> BmpRows<R> {
+    /// [`BmpError::ShortReadRow`] for a file that ends before its last row.
+    pub fn new(reader: BmpReader<R>) -> Result<Self, BmpError> {
+        if !reader.has_complete_pixel_data() {
+            return Err(BmpError::ShortReadRow);
+        }
+        Ok(Self { raw: vec![0; reader.row_bytes()], reader, y: 0 })
+    }
+}
+
+impl<R: Read + Seek> RowSource for BmpRows<R> {
+    fn info(&self) -> SourceInfo {
+        // Both are positive: the reader refuses anything else.
+        SourceInfo { width: self.reader.width().unsigned_abs(), height: self.reader.height().unsigned_abs() }
+    }
+
+    fn next_row(&mut self, out: &mut [u8], _should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        self.reader.read_gray_row(out, &mut self.raw, self.y)?;
+        self.y += 1;
         Ok(())
     }
 }

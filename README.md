@@ -17,6 +17,10 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
   `Read + Seek` input into a `Write`, scaled down to fit `ConvertConfig::max_width` and
   `max_height`, black and white (`one_bit`) or four gray levels. Every conversion polls a
   `should_abort` callback and ends with `ConvertError::Aborted` when it asks to stop.
+- One interface for every decoder, `RowSource` (`info`, `next_row` into a row of gray, `finish`
+  for what follows the last row), and one `Pipeline` from any `RowSource` to the BMP: scaling,
+  tone curve, dithering, encoding. `BmpRows`, `JpegRows`, `ProgressiveDecoder` and `PngRows`
+  are the sources of the four formats; the `convert_*` functions are a decoder and a pipeline.
 - Baseline JPEG (`JpegDecoder`, `convert_jpeg`): decoded one row of MCUs at a time, luma only;
   4:4:4, 4:2:2, 4:2:0 and 4:4:0 sampling, grayscale, restart markers, EXIF and other segments
   skipped.
@@ -24,9 +28,9 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
   decoded one band of block rows at a time, with a cursor in every scan instead of all
   coefficients. `ConvertConfig::progressive_jpeg` switches it on; `select_jpeg` picks the decoder
   by the frame marker. Arithmetic-coded and lossless JPEG are refused.
-- PNG (`convert_png`): a streaming decoder fed 1 KiB at a time; every color type and bit depth,
-  palettes and `tRNS`, laid on white by alpha. `gAMA` is read and has no effect. Interlaced PNG
-  is refused as `ConvertError::Unsupported`.
+- PNG (`PngRows`, `convert_png`): a streaming decoder reading 1 KiB at a time and giving whole
+  scanlines; every color type and bit depth, palettes and `tRNS`, laid on white by alpha.
+  `gAMA` is read and has no effect. Interlaced PNG is refused as `ConvertError::Unsupported`.
 - BMP (`BmpReader`, `convert_bmp`): uncompressed 1, 2 and 8 bits with a palette, 24 and 32 bits,
   bottom-up or top-down, read row by row; `write_header` and `RowEncoder` write the top-down 1-
   and 2-bit BMPs of the converters.

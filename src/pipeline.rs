@@ -1,0 +1,126 @@
+//! The common interface of the decoders, [`RowSource`], and the one conversion behind every
+//! format, [`Pipeline`]: rows of gray in, scaled, toned, dithered and written as the 1- or 2-bit
+//! BMP the reader draws.
+
+use std::io::{self, Write};
+
+use crate::convert::{ConvertConfig, ConvertError, RowEncoder};
+use crate::scale::RowScaler;
+
+/// The size of the image a [`RowSource`] decodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceInfo {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// A decoder that gives an image as rows of gray, top first: 0 is black, 255 white, colour
+/// already reduced by [`crate::luminance`] and transparency laid on white.
+///
+/// Every row is asked for exactly once, in order; a decoder keeps only what the next rows need.
+/// `should_abort` is polled as the decoder sees fit inside a row; a request to stop ends the
+/// row with [`ConvertError::Aborted`].
+pub trait RowSource {
+    fn info(&self) -> SourceInfo;
+
+    /// Writes the next row into `out[..width]`.
+    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError>;
+
+    /// After the last row: reads what is left of the input that decides whether the file was
+    /// whole (checksums, the end of a compressed stream). Nothing by default.
+    fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        let _ = should_abort;
+        Ok(())
+    }
+}
+
+impl<S: RowSource + ?Sized> RowSource for &mut S {
+    fn info(&self) -> SourceInfo {
+        (**self).info()
+    }
+
+    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        (**self).next_row(out, should_abort)
+    }
+
+    fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        (**self).finish(should_abort)
+    }
+}
+
+/// One conversion: the rows of a [`RowSource`] scaled to fit the configured size
+/// ([`RowScaler`]), then toned, dithered and encoded ([`RowEncoder`]). Memory: a source row, one
+/// output row of sums and the dithering rows of the output width, besides the decoder's own.
+pub struct Pipeline<S> {
+    source: S,
+    scaler: RowScaler,
+    config: ConvertConfig,
+}
+
+impl<S: RowSource> Pipeline<S> {
+    /// [`ConvertError::TooLarge`] for an image the scaler cannot take (an empty one).
+    pub fn new(source: S, config: &ConvertConfig) -> Result<Self, ConvertError> {
+        let SourceInfo { width, height } = source.info();
+        let size = |value: u32| i32::try_from(value).map_err(|_| ConvertError::TooLarge);
+        let scaler = RowScaler::new(size(width)?, size(height)?, config.max_width, config.max_height)
+            .ok_or(ConvertError::TooLarge)?;
+        Ok(Self { source, scaler, config: *config })
+    }
+
+    /// The size of the BMP written.
+    pub fn out_size(&self) -> (usize, usize) {
+        (self.scaler.out_width(), self.scaler.out_height())
+    }
+
+    /// Writes the BMP: the header, then a row for every row the scaler completes. Once
+    /// `should_abort` has asked to stop, any failure is reported as [`ConvertError::Aborted`].
+    pub fn run<W: Write>(mut self, out: &mut W, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        let mut requested = false;
+        let mut poll = || {
+            requested = requested || should_abort();
+            requested
+        };
+        let result = self.write(out, &mut poll);
+        match result {
+            Err(_) if requested => Err(ConvertError::Aborted),
+            result => result,
+        }
+    }
+
+    fn write<W: Write>(&mut self, out: &mut W, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        let SourceInfo { width, height } = self.source.info();
+        let (out_width, out_height) = self.out_size();
+        let mut encoder = RowEncoder::new(out, out_width, out_height, self.config.one_bit)?;
+        let mut row = vec![0u8; width as usize];
+        let mut written = 0usize;
+        let mut failure = None;
+        for _ in 0..height {
+            if should_abort() {
+                return Err(ConvertError::Aborted);
+            }
+            self.source.next_row(&mut row, should_abort)?;
+            // The scaler takes no more rows once every output row is out.
+            self.scaler.accumulate(&row, &mut |mean| match encoder.write_row(out, mean) {
+                Ok(()) => {
+                    written += 1;
+                    true
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    false
+                }
+            });
+            if let Some(error) = failure.take() {
+                return Err(error.into());
+            }
+        }
+        self.source.finish(should_abort)?;
+        if should_abort() {
+            return Err(ConvertError::Aborted);
+        }
+        if written != out_height {
+            return Err(io::Error::other("the scaler completed fewer rows than the image has").into());
+        }
+        Ok(())
+    }
+}
