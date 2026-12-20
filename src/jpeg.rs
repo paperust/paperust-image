@@ -10,7 +10,7 @@
 
 use std::io::{ErrorKind, Read};
 
-use crate::convert::ConvertError;
+use crate::convert::{ConvertConfig, ConvertError};
 use crate::pipeline::{RowSource, SourceInfo};
 
 /// Why a JPEG cannot be decoded; the picojpeg error codes that the decoder can return.
@@ -935,13 +935,21 @@ pub struct JpegRows<R> {
     mcu_y: usize,
     row: usize,
     rows_left: usize,
+    rows_given: usize,
 }
 
 impl<R: Read> JpegRows<R> {
-    pub fn new(decoder: JpegDecoder<R>) -> Self {
+    /// The rows of the image `decoder` read the header of. The decoder and the pipeline of
+    /// `config` must fit its budget, or [`ConvertError::TooLarge`] before the row of MCUs is
+    /// allocated; a row that cannot be allocated is [`ConvertError::OutOfMemory`].
+    pub fn new(decoder: JpegDecoder<R>, config: &ConvertConfig) -> Result<Self, ConvertError> {
         let info = decoder.info();
-        let rows = vec![0; usize::from(info.width) * usize::from(info.mcu_height)];
-        Self { decoder, info, rows, mcu_y: 0, row: 0, rows_left: 0 }
+        config.check_budget(u32::from(info.width), u32::from(info.height), jpeg_decoder_bytes(&info))?;
+        let len = usize::from(info.width) * usize::from(info.mcu_height);
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(len).map_err(|_| ConvertError::OutOfMemory)?;
+        rows.resize(len, 0);
+        Ok(Self { decoder, info, rows, mcu_y: 0, row: 0, rows_left: 0, rows_given: 0 })
     }
 
     fn decode_mcu_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
@@ -961,7 +969,7 @@ pub(crate) fn jpeg_decoder_bytes(info: &ImageInfo) -> usize {
 
 /// Decodes the next row of MCUs into `rows` (the image width by the MCU height), polling
 /// `should_abort` before it and every four MCUs.
-pub(crate) fn decode_mcu_row<R: Read>(
+fn decode_mcu_row<R: Read>(
     decoder: &mut JpegDecoder<R>,
     rows: &mut [u8],
     should_abort: &mut dyn FnMut() -> bool,
@@ -1003,6 +1011,10 @@ impl<R: Read> RowSource for JpegRows<R> {
     }
 
     fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        if self.rows_given >= usize::from(self.info.height) {
+            return Err(ConvertError::InvalidData);
+        }
+        self.rows_given += 1;
         if self.rows_left == 0 {
             self.decode_mcu_row(should_abort)?;
         }

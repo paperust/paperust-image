@@ -3,7 +3,7 @@
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use crate::convert::ConvertError;
+use crate::convert::{ConvertConfig, ConvertError};
 use crate::dither::{AtkinsonDitherer, adjust_pixel, luminance, quantize_simple};
 use crate::pipeline::{RowSource, SourceInfo};
 
@@ -337,18 +337,27 @@ pub struct BmpRows<R> {
 }
 
 impl<R: Read + Seek> BmpRows<R> {
-    /// [`BmpError::ShortReadRow`] for a file that ends before its last row.
-    pub fn new(reader: BmpReader<R>) -> Result<Self, BmpError> {
+    /// [`BmpError::ShortReadRow`] for a file that ends before its last row. The rows and the
+    /// pipeline of `config` must fit its budget, or [`ConvertError::TooLarge`] before they are
+    /// allocated; rows that cannot be allocated are [`ConvertError::OutOfMemory`].
+    pub fn new(reader: BmpReader<R>, config: &ConvertConfig) -> Result<Self, ConvertError> {
         if !reader.has_complete_pixel_data() {
-            return Err(BmpError::ShortReadRow);
+            return Err(BmpError::ShortReadRow.into());
         }
-        let width = reader.width().unsigned_abs() as usize;
-        Ok(Self { raw: vec![0; reader.row_bytes()], gray: vec![0; width], reader, y: 0 })
+        let (width, height) = (reader.width().unsigned_abs(), reader.height().unsigned_abs());
+        config.check_budget(width, height, Self::decoder_bytes(&reader))?;
+        let zeroed = |len: usize| {
+            let mut buffer = Vec::new();
+            buffer.try_reserve_exact(len).map_err(|_| ConvertError::OutOfMemory)?;
+            buffer.resize(len, 0u8);
+            Ok::<_, ConvertError>(buffer)
+        };
+        Ok(Self { raw: zeroed(reader.row_bytes())?, gray: zeroed(width as usize)?, reader, y: 0 })
     }
 
-    /// The memory of the source: the reader, one stored row and its gray.
-    pub fn decoder_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.raw.len() + self.gray.len()
+    /// The memory of the rows of `reader`: the reader, one stored row and its gray.
+    fn decoder_bytes(reader: &BmpReader<R>) -> usize {
+        std::mem::size_of::<Self>() + reader.row_bytes() + reader.width().unsigned_abs() as usize
     }
 }
 
@@ -359,6 +368,9 @@ impl<R: Read + Seek> RowSource for BmpRows<R> {
     }
 
     fn next_row(&mut self, _should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        if self.y >= self.reader.height().abs() {
+            return Err(ConvertError::InvalidData);
+        }
         self.reader.read_gray_row(&mut self.gray, &mut self.raw, self.y)?;
         self.y += 1;
         Ok(&self.gray)

@@ -4,7 +4,7 @@
 
 use std::io::{Cursor, Seek, SeekFrom};
 
-use paperust_image::{ProgressiveError, ProgressiveInfo, decode_progressive, probe_progressive};
+use paperust_image::{MemoryBudget, ProgressiveError, ProgressiveInfo, decode_progressive, probe_progressive};
 
 fn fixture(name: &str) -> Vec<u8> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/progressive-fixtures/").to_string() + name;
@@ -33,13 +33,19 @@ fn decode_with(bytes: &[u8], abort: &mut dyn FnMut() -> bool) -> Decoded {
     }
     assert_eq!(file.stream_position().unwrap(), 2, "probe keeps the position");
     let (mut pixels, mut bands) = (Vec::new(), 0);
-    decoded.result = decode_progressive(&mut file, &decoded.info, abort, &mut |_, gray, width, rows, stride| {
-        for row in 0..usize::from(rows) {
-            pixels.extend_from_slice(&gray[row * usize::from(stride)..][..usize::from(width)]);
-        }
-        bands += 1;
-        true
-    });
+    decoded.result = decode_progressive(
+        &mut file,
+        &decoded.info,
+        &MemoryBudget::DEFAULT,
+        abort,
+        &mut |_, gray, width, rows, stride| {
+            for row in 0..usize::from(rows) {
+                pixels.extend_from_slice(&gray[row * usize::from(stride)..][..usize::from(width)]);
+            }
+            bands += 1;
+            true
+        },
+    );
     assert_eq!(file.stream_position().unwrap(), 2, "decode keeps the position");
     decoded.pixels = pixels;
     decoded.bands = bands;
@@ -185,10 +191,11 @@ fn cancellation_stops_between_bands() {
     let mut file = Cursor::new(&valid[..]);
     file.seek(SeekFrom::Start(2)).unwrap();
     let info = probe_progressive(&mut file, &mut || false).unwrap();
-    let result = decode_progressive(&mut file, &info, &mut || bands.get() >= 1, &mut |_, _, _, _, _| {
-        bands.set(bands.get() + 1);
-        true
-    });
+    let result =
+        decode_progressive(&mut file, &info, &MemoryBudget::DEFAULT, &mut || bands.get() >= 1, &mut |_, _, _, _, _| {
+            bands.set(bands.get() + 1);
+            true
+        });
     assert_eq!(result, Err(ProgressiveError::Aborted), "cancelled after a band");
     assert_eq!(bands.get(), 1, "stopped before a second band");
     assert_eq!(file.stream_position().unwrap(), 2, "position restored");
@@ -214,7 +221,8 @@ fn a_band_callback_that_stops_is_not_success() {
     let valid = fixture("gray.jpg");
     let mut file = Cursor::new(&valid[..]);
     let info = probe_progressive(&mut file, &mut || false).unwrap();
-    let result = decode_progressive(&mut file, &info, &mut || false, &mut |_, _, _, _, _| false);
+    let result =
+        decode_progressive(&mut file, &info, &MemoryBudget::DEFAULT, &mut || false, &mut |_, _, _, _, _| false);
     assert_eq!(result, Err(ProgressiveError::Stopped));
 }
 
