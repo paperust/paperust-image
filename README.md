@@ -17,8 +17,8 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
   `Read + Seek` input into a `Write`, scaled down to fit `ConvertConfig::max_width` and
   `max_height`, black and white (`one_bit`) or four gray levels. Every conversion polls a
   `should_abort` callback and ends with `ConvertError::Aborted` when it asks to stop.
-- One interface for every decoder, `RowSource` (`info`, `next_row` into a row of gray, `finish`
-  for what follows the last row), and one `Pipeline` from any `RowSource` to the BMP: scaling,
+- One interface for every decoder, `RowSource` (`info`, `next_row` lending a row of gray from
+  the decoder's own buffers, `finish` for what follows the last row), and one `Pipeline` from any `RowSource` to the BMP: scaling,
   tone curve, dithering, encoding. `BmpRows`, `JpegRows`, `ProgressiveDecoder` and `PngRows`
   are the sources of the four formats; the `convert_*` functions are a decoder and a pipeline.
 - Baseline JPEG (`JpegDecoder`, `convert_jpeg`): decoded one row of MCUs at a time, luma only;
@@ -65,11 +65,11 @@ Memory never depends on the image height or the file size. `MemoryBudget::DEFAUL
 
 | Input | Memory, besides the pipeline | Fixed limits |
 |---|---|---|
-| BMP | one stored row | `BmpReader::new`: 2048 x 3072 (`MAX_WIDTH`, `MAX_HEIGHT`); the converter uses the budget's size |
+| BMP | one stored row and its gray | `BmpReader::new`: 2048 x 3072 (`MAX_WIDTH`, `MAX_HEIGHT`); the converter uses the budget's size |
 | Baseline JPEG | the decoder (about 2 KiB) and one row of MCUs of luma (8 or 16 rows) | 16384 x 16384 (picojpeg) |
 | Progressive JPEG | about 10 KiB of tables and one band of coefficients (`band_bytes`: 136 bytes per block of the band, plus 64 bytes per block column) | at least 20 x 20; a file under 4 GiB, read through a 512-byte window; 32 luma scans (`MAX_LUMA_SCANS`); 16 Huffman tables at a time (`TABLE_POOL`) |
-| PNG | the inflater of `miniz_oxide` (a 32 KiB dictionary and its tables), a 1 KiB read buffer, two scanlines | not interlaced |
-| Pipeline | the source row, one output row of sums (when scaling), the output row and three rows of dithering error | |
+| PNG | the inflater of `miniz_oxide` (a 32 KiB dictionary and its tables), a 1 KiB read buffer, one scanline unfiltered in place and a row of gray | not interlaced |
+| Pipeline | one output row of sums and counts (when scaling), the output row and three rows of dithering error | |
 
 - Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
   checksums, too many scans) end in an error, never in a panic or unbounded memory.

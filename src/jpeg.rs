@@ -1002,15 +1002,15 @@ impl<R: Read> RowSource for JpegRows<R> {
         SourceInfo { width: u32::from(self.info.width), height: u32::from(self.info.height) }
     }
 
-    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+    fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
         if self.rows_left == 0 {
             self.decode_mcu_row(should_abort)?;
         }
         let width = usize::from(self.info.width);
-        out[..width].copy_from_slice(&self.rows[self.row * width..][..width]);
+        let row = self.row;
         self.row += 1;
         self.rows_left -= 1;
-        Ok(())
+        Ok(&self.rows[row * width..][..width])
     }
 }
 

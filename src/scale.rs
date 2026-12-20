@@ -24,11 +24,51 @@ pub struct RowScaler {
     next_out_start: u32,
     source_y: u32,
     out_y: u32,
-    sums: Vec<u64>,
+    sums: Sums,
     counts: Vec<u32>,
     mean: Vec<u8>,
     /// Gray to linear light, when the average is taken in linear light.
     linear: Option<Box<[u16; 256]>>,
+}
+
+/// The sums of the output row: four bytes a pixel, or eight where a span of source pixels could
+/// overflow that (very large images scaled very small, or light on 0 to 65535).
+enum Sums {
+    Narrow(Vec<u32>),
+    Wide(Vec<u64>),
+}
+
+impl Sums {
+    /// Sums for `count` output pixels that each take at most `most` of `max_value`.
+    fn new(count: usize, most: u64, max_value: u64) -> Self {
+        if most.saturating_mul(max_value) <= u64::from(u32::MAX) {
+            Sums::Narrow(vec![0; count])
+        } else {
+            Sums::Wide(vec![0; count])
+        }
+    }
+
+    fn add(&mut self, index: usize, value: u64) {
+        match self {
+            // The bound of `new` keeps the sum within `u32`.
+            Sums::Narrow(sums) => sums[index] = sums[index].wrapping_add(value as u32),
+            Sums::Wide(sums) => sums[index] = sums[index].wrapping_add(value),
+        }
+    }
+
+    fn get(&self, index: usize) -> u64 {
+        match self {
+            Sums::Narrow(sums) => u64::from(sums[index]),
+            Sums::Wide(sums) => sums[index],
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Sums::Narrow(sums) => sums.fill(0),
+            Sums::Wide(sums) => sums.fill(0),
+        }
+    }
 }
 
 /// The linear light of every gray, on 0 to 65535: sRGB's curve.
@@ -76,7 +116,7 @@ impl RowScaler {
             next_out_start: if scaling { scale_y } else { 1 << 16 },
             source_y: 0,
             out_y: 0,
-            sums: vec![0; buffer],
+            sums: Sums::new(buffer, Self::most_per_pixel(scale_x, scale_y), 255),
             counts: vec![0; buffer],
             mean: vec![0; buffer],
             linear: None,
@@ -88,7 +128,16 @@ impl RowScaler {
     /// has from afar instead of turning darker.
     pub fn in_linear_light(mut self) -> Self {
         self.linear = Some(linear_table());
+        let most = Self::most_per_pixel(self.scale_x, self.scale_y);
+        self.sums = Sums::new(self.mean.len(), most, 65535);
         self
+    }
+
+    /// The most source pixels one output pixel takes, with a margin for rounding: a span of
+    /// `scale` source pixels, 16.16 fixed point, starts and ends within pixels.
+    fn most_per_pixel(scale_x: u32, scale_y: u32) -> u64 {
+        let span = |scale: u32| u64::from(scale >> 16) + 2;
+        span(scale_x) * span(scale_y)
     }
 
     pub fn out_width(&self) -> usize {
@@ -135,7 +184,7 @@ impl RowScaler {
                 sum = light(row.get(start).copied().unwrap_or(0));
                 count = 1;
             }
-            self.sums[out_x] = self.sums[out_x].wrapping_add(sum);
+            self.sums.add(out_x, sum);
             self.counts[out_x] = self.counts[out_x].wrapping_add(count);
         }
 
@@ -143,8 +192,8 @@ impl RowScaler {
         let source_end = self.source_y << 16;
         // Every output row whose span ends within the rows read so far is complete.
         while source_end >= self.next_out_start && self.out_y < self.out_height {
-            for (mean, (sum, count)) in self.mean.iter_mut().zip(self.sums.iter().zip(&self.counts)) {
-                let average = if *count > 0 { sum / u64::from(*count) } else { 0 };
+            for (out_x, (mean, count)) in self.mean.iter_mut().zip(&self.counts).enumerate() {
+                let average = if *count > 0 { self.sums.get(out_x) / u64::from(*count) } else { 0 };
                 *mean = match &self.linear {
                     Some(table) => gray_of(table, average),
                     // The mean of gray values is a gray value.
@@ -160,7 +209,7 @@ impl RowScaler {
                 // Upscaling: the next output row repeats this one.
                 continue;
             }
-            self.sums.fill(0);
+            self.sums.clear();
             self.counts.fill(0);
         }
         true

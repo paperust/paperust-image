@@ -19,13 +19,14 @@ pub struct SourceInfo {
 /// already reduced by [`crate::luminance`] and transparency laid on white.
 ///
 /// Every row is asked for exactly once, in order; a decoder keeps only what the next rows need.
-/// `should_abort` is polled as the decoder sees fit inside a row; a request to stop ends the
-/// row with [`ConvertError::Aborted`].
+/// The row is lent from the decoder's own buffers (the MCU row of a JPEG, the band of a
+/// progressive one), so the pipeline holds no copy of it. `should_abort` is polled as the
+/// decoder sees fit inside a row; a request to stop ends the row with [`ConvertError::Aborted`].
 pub trait RowSource {
     fn info(&self) -> SourceInfo;
 
-    /// Writes the next row into `out[..width]`.
-    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError>;
+    /// The next row: `width` grays.
+    fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError>;
 
     /// After the last row: reads what is left of the input that decides whether the file was
     /// whole (checksums, the end of a compressed stream). Nothing by default.
@@ -40,8 +41,8 @@ impl<S: RowSource + ?Sized> RowSource for &mut S {
         (**self).info()
     }
 
-    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
-        (**self).next_row(out, should_abort)
+    fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        (**self).next_row(should_abort)
     }
 
     fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
@@ -50,8 +51,8 @@ impl<S: RowSource + ?Sized> RowSource for &mut S {
 }
 
 /// One conversion: the rows of a [`RowSource`] scaled to fit the configured size
-/// ([`RowScaler`]), then toned, dithered and encoded ([`RowEncoder`]). Memory: a source row, one
-/// output row of sums and the dithering rows of the output width, besides the decoder's own.
+/// ([`RowScaler`]), then toned, dithered and encoded ([`RowEncoder`]). Memory: one output row of
+/// sums and the dithering rows of the output width, besides the decoder's own.
 pub struct Pipeline<S> {
     source: S,
     scaler: RowScaler,
@@ -92,21 +93,20 @@ impl<S: RowSource> Pipeline<S> {
     }
 
     fn write<W: Write>(&mut self, out: &mut W, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
-        let SourceInfo { width, height } = self.source.info();
+        let height = self.source.info().height;
         let (out_width, out_height) = self.out_size();
         let config = &self.config;
         let mut encoder =
             RowEncoder::with_options(out, out_width, out_height, config.one_bit, config.dither, config.tone)?;
-        let mut row = vec![0u8; width as usize];
         let mut written = 0usize;
         let mut failure = None;
         for _ in 0..height {
             if should_abort() {
                 return Err(ConvertError::Aborted);
             }
-            self.source.next_row(&mut row, should_abort)?;
+            let row = self.source.next_row(should_abort)?;
             // The scaler takes no more rows once every output row is out.
-            self.scaler.accumulate(&row, &mut |mean| match encoder.write_row(out, mean) {
+            self.scaler.accumulate(row, &mut |mean| match encoder.write_row(out, mean) {
                 Ok(()) => {
                     written += 1;
                     true
@@ -132,17 +132,19 @@ impl<S: RowSource> Pipeline<S> {
 }
 
 /// The memory of the [`Pipeline`] that converts an image of `width` x `height` with `config`:
-/// the source row, the scaler's sums and counts, the output row and the dithering rows.
+/// the scaler's sums and counts, the output row and the dithering rows (the source row is the
+/// decoder's).
 pub(crate) fn pipeline_bytes(width: u32, height: u32, config: &ConvertConfig) -> usize {
     let size = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
     let (max_width, max_height) = (config.max_width, config.max_height);
     let (out_width, _) = fit_size(size(width), size(height), max_width, max_height);
     let out_width = usize::try_from(out_width).unwrap_or(usize::MAX);
     let scaling = max_width > 0 && max_height > 0 && (size(width) > max_width || size(height) > max_height);
+    // Sums (four bytes, eight for the widest spans), counts and the mean.
     let scaler = if scaling { out_width.saturating_mul(13) } else { 0 };
     let bpp = if config.one_bit { 1 } else { 2 };
     // Atkinson keeps three rows of error; Floyd-Steinberg two and a toned row and its levels.
     let dither = out_width.saturating_add(4).saturating_mul(3 * 2);
     let linear = if config.linear_light { 2 * 256 } else { 0 };
-    (width as usize).saturating_add(scaler).saturating_add(row_size(out_width, bpp)).saturating_add(dither) + linear
+    scaler.saturating_add(row_size(out_width, bpp)).saturating_add(dither) + linear
 }
