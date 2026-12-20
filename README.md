@@ -37,7 +37,8 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
 - Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`).
 - Cover thumbnails: `reduce_packed_cover` reduces a 1-bit cover to fit
   `THUMBNAIL_MAX_WIDTH` x `THUMBNAIL_MAX_HEIGHT` (320 x 440), one output row at a time.
-- No dependencies.
+- One dependency: `miniz_oxide` inflates the PNG data, as it inflates the zip archives of
+  [paperust-formats](https://github.com/paperust/paperust-formats).
 
 ## Limits and security
 
@@ -46,7 +47,7 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
 | BMP | at most 2048 x 3072 pixels (`MAX_WIDTH`, `MAX_HEIGHT`); one source row at a time |
 | Baseline JPEG | at most 2048 x 3072 pixels converted; one row of MCUs, at most 64 KiB of luma (`MAX_MCU_ROW_BYTES`) |
 | Progressive JPEG | 20 x 20 to 2048 x 3072 pixels; at most 512 KiB of file (`MAX_FILE_BYTES`), read through a 512-byte window; 32 luma scans (`MAX_LUMA_SCANS`); 16 Huffman tables at a time (`TABLE_POOL`) |
-| PNG | at most 2048 x 3072 pixels (`MAX_PNG_WIDTH`, `MAX_PNG_HEIGHT`); scanlines of at most 64 KiB (`MAX_SCANLINE_BYTES`); a 32 KiB inflate dictionary; a 1 KiB read buffer |
+| PNG | at most 2048 x 3072 pixels (`MAX_PNG_WIDTH`, `MAX_PNG_HEIGHT`); scanlines of at most 64 KiB (`MAX_SCANLINE_BYTES`); the inflater of `miniz_oxide` (a 32 KiB dictionary and its tables); a 1 KiB read buffer |
 
 - Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
   checksums, too many scans) end in an error, never in a panic or unbounded memory.
@@ -166,6 +167,5 @@ Used by [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/pap
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT) at your option. It contains code derived from PapyriX
 (https://github.com/bigbag/papyrix-reader, MIT, Copyright (c) 2026 Pavel Liashkov); see
-[NOTICE](NOTICE). The PNG decoder is derived from pngle 1.0.2 (MIT, kikuchan) and its inflater
-from tinfl of miniz 1.15 (public domain), the baseline JPEG decoder from picojpeg (public
-domain, Rich Geldreich).
+[NOTICE](NOTICE). The PNG decoder is derived from pngle 1.0.2 (MIT, kikuchan), the baseline JPEG
+decoder from picojpeg (public domain, Rich Geldreich).
