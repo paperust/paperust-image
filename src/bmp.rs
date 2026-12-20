@@ -328,10 +328,11 @@ impl<R: Read + Seek> BmpReader<R> {
 }
 
 /// The rows of a BMP as gray ([`BmpReader::read_gray_row`]), top first, for the
-/// [`crate::Pipeline`]: one stored row in memory.
+/// [`crate::Pipeline`]: one stored row and its gray in memory.
 pub struct BmpRows<R> {
     reader: BmpReader<R>,
     raw: Vec<u8>,
+    gray: Vec<u8>,
     y: i32,
 }
 
@@ -341,12 +342,13 @@ impl<R: Read + Seek> BmpRows<R> {
         if !reader.has_complete_pixel_data() {
             return Err(BmpError::ShortReadRow);
         }
-        Ok(Self { raw: vec![0; reader.row_bytes()], reader, y: 0 })
+        let width = reader.width().unsigned_abs() as usize;
+        Ok(Self { raw: vec![0; reader.row_bytes()], gray: vec![0; width], reader, y: 0 })
     }
 
-    /// The memory of the source: the reader and one stored row.
+    /// The memory of the source: the reader, one stored row and its gray.
     pub fn decoder_bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.raw.len()
+        std::mem::size_of::<Self>() + self.raw.len() + self.gray.len()
     }
 }
 
@@ -356,10 +358,10 @@ impl<R: Read + Seek> RowSource for BmpRows<R> {
         SourceInfo { width: self.reader.width().unsigned_abs(), height: self.reader.height().unsigned_abs() }
     }
 
-    fn next_row(&mut self, out: &mut [u8], _should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
-        self.reader.read_gray_row(out, &mut self.raw, self.y)?;
+    fn next_row(&mut self, _should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        self.reader.read_gray_row(&mut self.gray, &mut self.raw, self.y)?;
         self.y += 1;
-        Ok(())
+        Ok(&self.gray)
     }
 }
 

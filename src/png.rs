@@ -2,8 +2,8 @@
 //! decoder of the C++ firmware: the same chunk rules, checks and errors, but whole scanlines
 //! instead of a call per pixel. The file is read through a 1 KiB buffer, as `PngToBmpConverter`
 //! read it, so damaged files fail where they failed there. Memory does not depend on the image
-//! height: the inflater of `miniz_oxide` (its 32 KiB dictionary and tables, about 43 KiB), two
-//! scanlines, the read buffer, the palette and tRNS.
+//! height: the inflater of `miniz_oxide` (its 32 KiB dictionary and tables, about 43 KiB), one
+//! scanline unfiltered in place, a row of gray, the read buffer, the palette and tRNS.
 //!
 //! As in the firmware, no display gamma is set, so gAMA is read and has no effect. Interlaced
 //! PNG is refused: its rows only complete in the last pass, which needs the whole image.
@@ -156,7 +156,8 @@ fn on_white(gray: u8, alpha: u8) -> u8 {
 pub struct PngRows<R> {
     config: ConvertConfig,
     input: R,
-    buffer: Vec<u8>,
+    /// In place, as the converter kept it on the stack.
+    buffer: [u8; PNG_READ_BUFFER],
     /// The bytes of `buffer` not taken yet.
     start: usize,
     end: usize,
@@ -182,11 +183,18 @@ pub struct PngRows<R> {
     inflate_done: bool,
     /// The inflater filled the buffer it was given and may hold more inflated bytes.
     inflate_pending: bool,
-    /// The scanline being filled: its filter byte, then its bytes; `filled` of them so far.
+    /// The scanline, unfiltered in place as its bytes come: the first `filled` bytes belong to
+    /// the row being read, the rest still to the row above (zeros above the first).
     line: Vec<u8>,
     filled: usize,
-    /// The previous scanline, unfiltered (zeros above the first).
-    previous: Vec<u8>,
+    /// The filter byte of the row being read, once it came.
+    filter: Option<u8>,
+    /// The bytes of the row above that a Paeth row has overwritten, the last `bytes_per_pixel`
+    /// of them: its upper left.
+    upper_left: [u8; 8],
+    /// The row of gray lent to the pipeline; until the row is whole, the inflated bytes before
+    /// they are unfiltered into `line`.
+    gray: Vec<u8>,
     rows_done: u32,
 }
 
@@ -200,7 +208,7 @@ impl<R: Read> PngRows<R> {
         config: &ConvertConfig,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<Self, ConvertError> {
-        let mut buffer = vec![0u8; PNG_READ_BUFFER];
+        let mut buffer = [0u8; PNG_READ_BUFFER];
         let mut buffered = 0;
         while buffered < 24 {
             if should_abort() {
@@ -246,7 +254,9 @@ impl<R: Read> PngRows<R> {
             inflate_pending: false,
             line: Vec::new(),
             filled: 0,
-            previous: Vec::new(),
+            filter: None,
+            upper_left: [0; 8],
+            gray: Vec::new(),
             rows_done: 0,
         };
         match rows.read_to(Goal::ImageData, should_abort)? {
@@ -261,7 +271,7 @@ impl<R: Read> PngRows<R> {
         loop {
             let reached = match goal {
                 Goal::ImageData => self.state == State::ChunkData && self.chunk_type == CHUNK_IDAT,
-                Goal::Row => self.filled == self.line.len(),
+                Goal::Row => self.filter.is_some() && self.filled == self.line.len(),
                 Goal::End => self.state == State::End,
             };
             if reached {
@@ -492,21 +502,21 @@ impl<R: Read> PngRows<R> {
             return Err(ConvertError::Png(error));
         }
         let stride = usize::try_from(self.stride()).map_err(|_| ConvertError::TooLarge)?;
-        // The inflater, the read buffer, the palette, its grays and tRNS, two scanlines.
+        // The inflater, the read buffer, the palette, its grays and tRNS, the scanline and the row
+        // of gray.
         let fixed = std::mem::size_of::<InflateState>() + PNG_READ_BUFFER + 768 + 256 + 256;
-        let scanlines = stride.saturating_mul(2).saturating_add(1);
-        self.config.check_budget(self.hdr.width, self.hdr.height, fixed.saturating_add(scanlines))?;
+        let rows = stride.saturating_add(self.hdr.width as usize);
+        self.config.check_budget(self.hdr.width, self.hdr.height, fixed.saturating_add(rows))?;
         if self.hdr.interlace != 0 {
             return Err(ConvertError::Unsupported);
         }
-        let mut line = Vec::new();
-        let mut previous = Vec::new();
-        if line.try_reserve_exact(stride + 1).is_err() || previous.try_reserve_exact(stride).is_err() {
+        let (mut line, mut gray) = (Vec::new(), Vec::new());
+        if line.try_reserve_exact(stride).is_err() || gray.try_reserve_exact(self.hdr.width as usize).is_err() {
             return Err(ConvertError::Png(PngError::OutOfMemory));
         }
-        line.resize(stride + 1, 0);
-        previous.resize(stride, 0);
-        (self.line, self.previous, self.filled) = (line, previous, 0);
+        line.resize(stride, 0);
+        gray.resize(self.hdr.width as usize, 0);
+        (self.line, self.gray, self.filled, self.filter) = (line, gray, 0, None);
         Ok(())
     }
 
@@ -519,18 +529,22 @@ impl<R: Read> PngRows<R> {
         ((self.channels * u32::from(self.hdr.depth)).div_ceil(8)) as usize
     }
 
-    /// Inflates the first `len` buffered bytes of IDAT (none: only what the inflater holds): into
-    /// the scanline being filled, or past the last row into it as a scratch buffer, to check the
-    /// rest of the stream.
+    /// Inflates the first `len` buffered bytes of IDAT (none: only what the inflater holds): at
+    /// most up to the end of the scanline being read, which takes them unfiltered, or past the
+    /// last row only to check the rest of the stream; through the row of gray, free until the
+    /// row is whole.
     fn inflate(&mut self, len: usize, goal: Goal) -> Result<(usize, bool), ConvertError> {
         if self.inflate_done || goal == Goal::ImageData {
             return Ok((0, false));
         }
         let past_last_row = self.rows_done >= self.hdr.height;
-        if past_last_row {
-            self.filled = 0;
-        }
-        let output = &mut self.line[self.filled..];
+        let wanted = if past_last_row {
+            self.gray.len()
+        } else {
+            usize::from(self.filter.is_none()) + self.line.len() - self.filled
+        };
+        let room = wanted.min(self.gray.len());
+        let output = &mut self.gray[..room];
         if output.is_empty() {
             return Ok((0, false));
         }
@@ -542,45 +556,22 @@ impl<R: Read> PngRows<R> {
             Ok(_) | Err(MZError::Buf) => {}
             Err(_) => return Err(ConvertError::Png(PngError::Inflate)),
         }
-        self.inflate_pending = !self.inflate_done && result.bytes_written == output.len();
+        let written = result.bytes_written;
+        self.inflate_pending = !self.inflate_done && written == output.len();
         if !past_last_row {
-            self.filled += result.bytes_written;
+            let mut bytes = &self.gray[..written];
+            if self.filter.is_none()
+                && let Some((&filter, rest)) = bytes.split_first()
+            {
+                self.filter = Some(filter);
+                bytes = rest;
+            }
+            let filter = self.filter.unwrap_or(0);
+            let bpp = self.bytes_per_pixel();
+            unfilter(&mut self.line, self.filled, filter, bpp, &mut self.upper_left, bytes);
+            self.filled += bytes.len();
         }
-        Ok((result.bytes_consumed, result.bytes_written > 0))
-    }
-
-    /// Unfilters the full scanline in place, against the previous one.
-    fn unfilter(&mut self) -> Result<(), PngError> {
-        let bpp = self.bytes_per_pixel();
-        let (filter, line) = self.line.split_at_mut(1);
-        let up = &self.previous;
-        match filter[0] {
-            0 => {}
-            1 => {
-                for i in bpp..line.len() {
-                    line[i] = line[i].wrapping_add(line[i - bpp]);
-                }
-            }
-            2 => {
-                for (x, &b) in line.iter_mut().zip(up) {
-                    *x = x.wrapping_add(b);
-                }
-            }
-            3 => {
-                for i in 0..line.len() {
-                    let a = if i >= bpp { u16::from(line[i - bpp]) } else { 0 };
-                    line[i] = line[i].wrapping_add(((a + u16::from(up[i])) / 2) as u8);
-                }
-            }
-            4 => {
-                for i in 0..line.len() {
-                    let (a, c) = if i >= bpp { (line[i - bpp], up[i - bpp]) } else { (0, 0) };
-                    line[i] = line[i].wrapping_add(paeth(a, up[i], c));
-                }
-            }
-            _ => return Err(PngError::FilterType),
-        }
-        Ok(())
+        Ok((result.bytes_consumed, written > 0))
     }
 
     /// The gray of every palette index: its colour by [`luminance`], laid on white by tRNS.
@@ -629,7 +620,7 @@ impl<R: Read> PngRows<R> {
             let grays = self.palette_gray();
             let mut result = Ok(());
             for (x, pixel) in out.iter_mut().enumerate() {
-                let index = usize::from(sample_bits(&line[1..], x, depth, shift_mask));
+                let index = usize::from(sample_bits(&line, x, depth, shift_mask));
                 match grays.get(index) {
                     Some(&gray) if index < n => *pixel = gray,
                     _ => {
@@ -641,7 +632,7 @@ impl<R: Read> PngRows<R> {
             self.line = line;
             return result;
         }
-        let line = &self.line[1..];
+        let line = &self.line;
         let trans = self.trans_color();
         let max = (1u32 << depth) - 1;
         let scale = |value: u16| ((u32::from(value) * 255 + max / 2) / max) as u8;
@@ -680,6 +671,44 @@ impl<R: Read> PngRows<R> {
     }
 }
 
+/// Unfilters `bytes`, the next of a scanline from `at`, into `line` in place: the bytes from `at`
+/// on are still those of the row above. `upper_left` keeps the bytes of the row above that a
+/// Paeth row has overwritten, by position modulo `bpp` (at most 8). An unknown filter leaves the
+/// bytes as they are; the row is refused once whole.
+fn unfilter(line: &mut [u8], at: usize, filter: u8, bpp: usize, upper_left: &mut [u8; 8], bytes: &[u8]) {
+    let end = at + bytes.len();
+    match filter {
+        // Up and none need no bytes to the left.
+        0 => line[at..end].copy_from_slice(bytes),
+        2 => {
+            for (pixel, &x) in line[at..end].iter_mut().zip(bytes) {
+                *pixel = x.wrapping_add(*pixel);
+            }
+        }
+        1 => {
+            for (i, &x) in (at..).zip(bytes) {
+                let a = if i >= bpp { line[i - bpp] } else { 0 };
+                line[i] = x.wrapping_add(a);
+            }
+        }
+        3 => {
+            for (i, &x) in (at..).zip(bytes) {
+                let a = if i >= bpp { line[i - bpp] } else { 0 };
+                line[i] = x.wrapping_add(((u16::from(a) + u16::from(line[i])) / 2) as u8);
+            }
+        }
+        4 => {
+            for (i, &x) in (at..).zip(bytes) {
+                let up = line[i];
+                let (a, c) = if i >= bpp { (line[i - bpp], upper_left[i % bpp]) } else { (0, 0) };
+                upper_left[i % bpp] = up;
+                line[i] = x.wrapping_add(paeth(a, up, c));
+            }
+        }
+        _ => line[at..end].copy_from_slice(bytes),
+    }
+}
+
 /// Sample `x` of `depth` bits (1, 2 or 4) of a scanline, the first in the high bits.
 fn sample_bits(line: &[u8], x: usize, depth: u8, mask: u16) -> u16 {
     let bit = x * usize::from(depth);
@@ -692,17 +721,20 @@ impl<R: Read> RowSource for PngRows<R> {
         SourceInfo { width: self.hdr.width, height: self.hdr.height }
     }
 
-    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+    fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
         if let Stop::InputEnded = self.read_to(Goal::Row, should_abort)? {
             return Err(ConvertError::Png(PngError::Incomplete));
         }
-        self.unfilter().map_err(ConvertError::Png)?;
-        self.gray_row(out).map_err(ConvertError::Png)?;
-        let (line, previous) = (&self.line[1..], &mut self.previous);
-        previous.copy_from_slice(line);
-        self.filled = 0;
+        if self.filter.is_some_and(|filter| filter > 4) {
+            return Err(ConvertError::Png(PngError::FilterType));
+        }
+        let mut gray = std::mem::take(&mut self.gray);
+        let result = self.gray_row(&mut gray);
+        self.gray = gray;
+        result.map_err(ConvertError::Png)?;
+        (self.filled, self.filter) = (0, None);
         self.rows_done += 1;
-        Ok(())
+        Ok(&self.gray)
     }
 
     /// Reads the rest of the file: the end of the zlib stream with its checksum, the chunks after
@@ -815,7 +847,7 @@ mod tests {
         let SourceInfo { width, height } = rows.info();
         let mut gray = vec![0u8; (width * height) as usize];
         for row in gray.chunks_exact_mut(width as usize) {
-            rows.next_row(row, &mut || false)?;
+            row.copy_from_slice(rows.next_row(&mut || false)?);
         }
         rows.finish(&mut || false)?;
         Ok(gray)

@@ -9,6 +9,7 @@ struct Bytes<'a> {
     height: u32,
     data: &'a [u8],
     at: usize,
+    row: Vec<u8>,
 }
 
 impl RowSource for Bytes<'_> {
@@ -16,12 +17,12 @@ impl RowSource for Bytes<'_> {
         SourceInfo { width: self.width, height: self.height }
     }
 
-    fn next_row(&mut self, out: &mut [u8], _: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
-        for pixel in &mut out[..self.width as usize] {
+    fn next_row(&mut self, _: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        for pixel in &mut self.row {
             *pixel = self.data.get(self.at % self.data.len().max(1)).copied().unwrap_or(0);
             self.at += 1;
         }
-        Ok(())
+        Ok(&self.row)
     }
 }
 
@@ -36,7 +37,7 @@ fuzz_target!(|data: &[u8]| {
         tone: Tone { contrast: u16::from(*contrast) * 2, gamma: u16::from(*gamma) * 2 },
         ..ConvertConfig::new(i32::from(*mw) - 8, i32::from(*mh) - 8, flags & 8 != 0)
     };
-    let source = Bytes { width, height, data: rest, at: 0 };
+    let source = Bytes { width, height, data: rest, at: 0, row: vec![0; width as usize] };
     let Ok(pipeline) = Pipeline::new(source, &config) else { return };
     let (out_width, out_height) = pipeline.out_size();
     let mut out = Vec::new();

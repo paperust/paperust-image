@@ -1366,7 +1366,7 @@ impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
         SourceInfo { width: u32::from(self.info.width), height: u32::from(self.info.height) }
     }
 
-    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+    fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
         if self.row == self.rows {
             let Some((_, rows)) = self.next_block_row(should_abort).map_err(progressive_error)? else {
                 return Err(ConvertError::Progressive(ProgressiveError::InvalidData));
@@ -1374,10 +1374,9 @@ impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
             (self.row, self.rows) = (0, rows);
         }
         let width = usize::from(self.info.width);
-        let line = &self.pixels[usize::from(self.row) * self.stride()..][..width];
-        out[..width].copy_from_slice(line);
+        let row = usize::from(self.row);
         self.row += 1;
-        Ok(())
+        Ok(&self.pixels[row * self.stride()..][..width])
     }
 
     fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
