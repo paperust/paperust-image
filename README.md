@@ -131,6 +131,7 @@ the `images_*.pbm` frames here through `PAPERUST_IMAGE_DIR`.
 (`convert_png` at full size and scaled).
 
 ```sh
+nix develop -c just fuzz-all 120  # both targets for 120 s, as the CI is to run them
 nix develop -c just fuzz          # both targets for 300 s, in parallel
 nix develop -c just fuzz 60 png   # the named targets for 60 s
 ```

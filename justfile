@@ -39,3 +39,6 @@ fuzz seconds="300" *targets=fuzz_targets:
     for target in {{targets}}; do printf '%-16s %s\n' $target "$(grep -E '^Done|^SUMMARY|panicked' logs/$target.log | head -1)"; done
     exit $status
 
+
+# Every fuzz target for SECONDS, as the CI runs them with a short budget (`just fuzz-all 60`).
+fuzz-all seconds="120": (fuzz seconds fuzz_targets)
