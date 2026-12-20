@@ -44,7 +44,9 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
   `FloydSteinbergDitherer`) or `Dither::Ordered` (an 8 x 8 Bayer matrix: `OrderedDitherer`).
   Every ditherer maps to the same four panel levels (black, two grays, white, at the thresholds
   of the Atkinson ditherer) or to black and white. The defaults stay until the other options
-  are judged on the panel; the snapshots are the default's.
+  are judged on the panel; the snapshots are the default's. Floyd-Steinberg, ordered dithering,
+  gamma and linear light are the `extra-dither` feature, on by default; a firmware that keeps
+  the defaults builds without it (`default-features = false`), and `just check` tests both.
 - Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`), on the gray values
   by default or in linear light (`ConvertConfig::linear_light`, `RowScaler::in_linear_light`:
   sRGB's curve), where fine black-and-white detail keeps the gray it has from afar.

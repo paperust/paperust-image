@@ -15,6 +15,13 @@ include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
 [dependencies]
 miniz_oxide = "0.9"
 
+[features]
+default = ["extra-dither"]
+# Floyd-Steinberg and ordered dithering, gamma in the tone curve and averaging in linear light.
+# Without it only the panel's Atkinson dithering and contrast are built, as a firmware that keeps
+# the defaults wants.
+extra-dither = []
+
 [lints]
 workspace = true
 

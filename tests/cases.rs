@@ -625,17 +625,21 @@ fn tone_curves() {
     for (gray, &toned) in table.iter().enumerate() {
         assert_eq!(i32::from(toned), adjust_pixel(gray as i32), "gray {gray}");
     }
-    let flat = paperust_image::Tone { contrast: 100, gamma: 100 }.table();
-    assert!(flat.iter().enumerate().all(|(gray, &toned)| usize::from(toned) == gray), "identity");
-    let light = paperust_image::Tone { contrast: 100, gamma: 150 }.table();
-    let dark = paperust_image::Tone { contrast: 100, gamma: 70 }.table();
-    assert!(light[128] > 128 && dark[128] < 128);
-    assert_eq!((light[0], light[255], dark[0], dark[255]), (0, 255, 0, 255));
+    #[cfg(feature = "extra-dither")]
+    {
+        let flat = paperust_image::Tone { contrast: 100, gamma: 100 }.table();
+        assert!(flat.iter().enumerate().all(|(gray, &toned)| usize::from(toned) == gray), "identity");
+        let light = paperust_image::Tone { contrast: 100, gamma: 150 }.table();
+        let dark = paperust_image::Tone { contrast: 100, gamma: 70 }.table();
+        assert!(light[128] > 128 && dark[128] < 128);
+        assert_eq!((light[0], light[255], dark[0], dark[255]), (0, 255, 0, 255));
+    }
 }
 
 /// The ditherers keep the gray of a flat field: the mean of the levels shown is near the gray
 /// (Floyd-Steinberg and ordered closer than Atkinson, which drops a quarter of the error).
 #[test]
+#[cfg(feature = "extra-dither")]
 fn dithering_keeps_the_gray_of_a_flat_field() {
     use paperust_image::{Dither, FloydSteinbergDitherer, OrderedDitherer};
     let (width, height) = (64, 64);
@@ -669,6 +673,7 @@ fn dithering_keeps_the_gray_of_a_flat_field() {
 /// Every dithering and tone gives a complete BMP of the same size; only Atkinson with the
 /// panel's tone gives the bytes of the default.
 #[test]
+#[cfg(feature = "extra-dither")]
 fn conversion_options() {
     use paperust_image::{Dither, Tone};
     let source = image("png_rgb.png");
@@ -697,6 +702,7 @@ fn conversion_options() {
 /// A black-and-white checkerboard reduced by half is gray: 127 when gray values are averaged,
 /// the gray of half the light (188) in linear light.
 #[test]
+#[cfg(feature = "extra-dither")]
 fn linear_light_averaging() {
     let mut scaler = paperust_image::RowScaler::new(4, 2, 2, 1).unwrap();
     let mut linear = paperust_image::RowScaler::new(4, 2, 2, 1).unwrap().in_linear_light();

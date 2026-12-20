@@ -64,11 +64,10 @@ impl<S: RowSource> Pipeline<S> {
     pub fn new(source: S, config: &ConvertConfig) -> Result<Self, ConvertError> {
         let SourceInfo { width, height } = source.info();
         let size = |value: u32| i32::try_from(value).map_err(|_| ConvertError::TooLarge);
-        let mut scaler = RowScaler::new(size(width)?, size(height)?, config.max_width, config.max_height)
+        let scaler = RowScaler::new(size(width)?, size(height)?, config.max_width, config.max_height)
             .ok_or(ConvertError::TooLarge)?;
-        if config.linear_light {
-            scaler = scaler.in_linear_light();
-        }
+        #[cfg(feature = "extra-dither")]
+        let scaler = if config.linear_light { scaler.in_linear_light() } else { scaler };
         Ok(Self { source, scaler, config: *config })
     }
 
@@ -145,6 +144,9 @@ pub(crate) fn pipeline_bytes(width: u32, height: u32, config: &ConvertConfig) ->
     let bpp = if config.one_bit { 1 } else { 2 };
     // Atkinson keeps three rows of error; Floyd-Steinberg two and a toned row and its levels.
     let dither = out_width.saturating_add(4).saturating_mul(3 * 2);
+    #[cfg(feature = "extra-dither")]
     let linear = if config.linear_light { 2 * 256 } else { 0 };
+    #[cfg(not(feature = "extra-dither"))]
+    let linear = 0;
     scaler.saturating_add(row_size(out_width, bpp)).saturating_add(dither) + linear
 }

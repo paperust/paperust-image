@@ -6,7 +6,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, BmpRows, row_size, write_header};
 use crate::budget::MemoryBudget;
-use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone};
+use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, Dither, Tone};
+#[cfg(feature = "extra-dither")]
+use crate::dither::{FloydSteinbergDitherer, OrderedDitherer};
 use crate::jpeg::{JpegDecoder, JpegError, JpegRows};
 use crate::pipeline::{Pipeline, pipeline_bytes};
 use crate::png::{PngError, PngRows};
@@ -52,6 +54,7 @@ pub struct ConvertConfig {
     pub tone: Tone,
     /// Average the pixels of a reduction in linear light instead of on their gray values: fine
     /// detail keeps the brightness it has from afar instead of turning darker. Off by default.
+    #[cfg(feature = "extra-dither")]
     pub linear_light: bool,
 }
 
@@ -67,6 +70,7 @@ impl ConvertConfig {
             budget: MemoryBudget::DEFAULT,
             dither: Dither::Atkinson,
             tone: Tone::DEFAULT,
+            #[cfg(feature = "extra-dither")]
             linear_light: false,
         }
     }
@@ -141,7 +145,9 @@ pub struct RowEncoder {
     tone: [u8; 256],
     ditherer: Ditherer,
     /// The toned row and its levels, for the ditherers that take a whole row.
+    #[cfg(feature = "extra-dither")]
     toned: Vec<u8>,
+    #[cfg(feature = "extra-dither")]
     levels: Vec<u8>,
 }
 
@@ -150,7 +156,9 @@ pub struct RowEncoder {
 enum Ditherer {
     AtkinsonOneBit(Atkinson1BitDitherer),
     Atkinson(AtkinsonDitherer),
+    #[cfg(feature = "extra-dither")]
     FloydSteinberg(FloydSteinbergDitherer),
+    #[cfg(feature = "extra-dither")]
     Ordered(OrderedDitherer),
 }
 
@@ -176,9 +184,12 @@ impl RowEncoder {
         let ditherer = match dither {
             Dither::Atkinson if one_bit => Ditherer::AtkinsonOneBit(Atkinson1BitDitherer::new(width)),
             Dither::Atkinson => Ditherer::Atkinson(AtkinsonDitherer::new(width)),
+            #[cfg(feature = "extra-dither")]
             Dither::FloydSteinberg => Ditherer::FloydSteinberg(FloydSteinbergDitherer::new(width, one_bit)),
+            #[cfg(feature = "extra-dither")]
             Dither::Ordered => Ditherer::Ordered(OrderedDitherer::new(one_bit)),
         };
+        #[cfg(feature = "extra-dither")]
         let row_buffers = if dither == Dither::Atkinson { 0 } else { width };
         Ok(Self {
             one_bit,
@@ -186,7 +197,9 @@ impl RowEncoder {
             row: vec![0; row_size(width, usize::from(bpp))],
             tone: tone.table(),
             ditherer,
+            #[cfg(feature = "extra-dither")]
             toned: vec![0; row_buffers],
+            #[cfg(feature = "extra-dither")]
             levels: vec![0; row_buffers],
         })
     }
@@ -217,6 +230,7 @@ impl RowEncoder {
                 }
                 ditherer.next_row();
             }
+            #[cfg(feature = "extra-dither")]
             Ditherer::FloydSteinberg(_) | Ditherer::Ordered(_) => {
                 let toned = &mut self.toned[..gray.len()];
                 for (toned, &value) in toned.iter_mut().zip(gray) {

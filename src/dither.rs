@@ -152,9 +152,11 @@ pub enum Dither {
     /// Floyd-Steinberg error diffusion on a serpentine path ([`FloydSteinbergDitherer`]): all of
     /// the error is kept, so the shadows and highlights keep their gray, at the price of more
     /// noise.
+    #[cfg(feature = "extra-dither")]
     FloydSteinberg,
     /// An 8 x 8 Bayer threshold matrix ([`OrderedDitherer`]): no error carried from pixel to
     /// pixel, a regular pattern that stays still between neighbouring pictures.
+    #[cfg(feature = "extra-dither")]
     Ordered,
 }
 
@@ -166,25 +168,44 @@ pub struct Tone {
     pub contrast: u16,
     /// Gamma in percent: the gray `v` becomes `255 * (v / 255) ^ (100 / gamma)`, so above 100
     /// lightens the middle tones, below 100 darkens them; 100 leaves them.
+    #[cfg(feature = "extra-dither")]
     pub gamma: u16,
 }
 
 impl Tone {
     /// [`adjust_pixel`]: contrast 1.35, no gamma.
-    pub const DEFAULT: Self = Self { contrast: CONTRAST_PERCENT as u16, gamma: 100 };
+    pub const DEFAULT: Self = Self {
+        contrast: CONTRAST_PERCENT as u16,
+        #[cfg(feature = "extra-dither")]
+        gamma: 100,
+    };
 
     /// The curve as a table: the toned gray of every gray.
     pub fn table(&self) -> [u8; 256] {
         let mut table = [0u8; 256];
-        let exponent = 100.0 / f32::from(self.gamma.max(1));
         for (gray, entry) in table.iter_mut().enumerate() {
-            let gray = gray as i32;
-            let curved =
-                if self.gamma == 100 { gray } else { (255.0 * (gray as f32 / 255.0).powf(exponent)).round() as i32 };
+            let curved = self.curve(gray as i32);
             // Clamped to 0..=255 just above.
             *entry = ((curved - 128) * i32::from(self.contrast) / 100 + 128).clamp(0, 255) as u8;
         }
         table
+    }
+}
+
+impl Tone {
+    /// The gamma curve of a gray.
+    #[cfg(feature = "extra-dither")]
+    fn curve(&self, gray: i32) -> i32 {
+        if self.gamma == 100 {
+            return gray;
+        }
+        let exponent = 100.0 / f32::from(self.gamma.max(1));
+        (255.0 * (gray as f32 / 255.0).powf(exponent)).round() as i32
+    }
+
+    #[cfg(not(feature = "extra-dither"))]
+    fn curve(&self, gray: i32) -> i32 {
+        gray
     }
 }
 
@@ -194,6 +215,7 @@ impl Default for Tone {
     }
 }
 
+#[cfg(feature = "extra-dither")]
 /// The output levels, with the gray each one shows: black and white, or the four levels of the
 /// panel at the thresholds of [`AtkinsonDitherer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,9 +224,11 @@ enum Levels {
     Panel,
 }
 
+#[cfg(feature = "extra-dither")]
 /// The gray of each level of the panel (see [`AtkinsonDitherer::process_pixel`]).
 const PANEL_VALUES: [i32; 4] = [15, 30, 80, 210];
 
+#[cfg(feature = "extra-dither")]
 impl Levels {
     /// The nearest level of a gray and the gray it shows.
     fn quantize(self, gray: i32) -> (u8, i32) {
@@ -224,6 +248,7 @@ impl Levels {
     }
 }
 
+#[cfg(feature = "extra-dither")]
 /// Floyd-Steinberg error diffusion on a serpentine path, to black and white or to the four
 /// levels of the panel: the error spreads 7/16 ahead, 3/16, 5/16 and 1/16 to the row below
 /// (the last share is the remainder of the rounding), and each row runs the other way from the
@@ -240,6 +265,7 @@ pub struct FloydSteinbergDitherer {
     left_to_right: bool,
 }
 
+#[cfg(feature = "extra-dither")]
 impl FloydSteinbergDitherer {
     pub fn new(width: usize, one_bit: bool) -> Self {
         Self {
@@ -275,6 +301,7 @@ impl FloydSteinbergDitherer {
     }
 }
 
+#[cfg(feature = "extra-dither")]
 /// The 8 x 8 Bayer matrix: thresholds 0 to 63 spread as evenly as possible.
 #[rustfmt::skip]
 const BAYER: [[u8; 8]; 8] = [
@@ -288,6 +315,7 @@ const BAYER: [[u8; 8]; 8] = [
     [63, 31, 55, 23, 61, 29, 53, 21],
 ];
 
+#[cfg(feature = "extra-dither")]
 /// Ordered dithering with the 8 x 8 Bayer matrix: each gray falls between two levels and takes
 /// the upper one where the matrix is below its place between them. No memory but the row index.
 pub struct OrderedDitherer {
@@ -295,6 +323,7 @@ pub struct OrderedDitherer {
     y: usize,
 }
 
+#[cfg(feature = "extra-dither")]
 impl OrderedDitherer {
     pub fn new(one_bit: bool) -> Self {
         Self { levels: if one_bit { Levels::OneBit } else { Levels::Panel }, y: 0 }
