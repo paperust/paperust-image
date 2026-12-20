@@ -3,7 +3,7 @@
 //! Port of the C++ firmware's `Bitmap`, `BitmapHelpers`, picojpeg, `JpegToBmpConverter` and
 //! `ImageConverter`: the reader of BMP files, baseline JPEG decoding one row of MCUs at a time,
 //! progressive JPEG decoding one band at a time (`ProgressiveJpeg`), streaming PNG decoding
-//! (pngle with its tinfl, and `PngToBmpConverter`),
+//! (pngle over `miniz_oxide`, and `PngToBmpConverter`),
 //! the tone curve and Atkinson dithering tuned to the panel, area-average scaling and the writer
 //! of the 1- and 2-bit BMPs the reader draws, and the reduction of covers to home-screen
 //! thumbnails (`PackedCoverReducer`). The conversions are compared with snapshots
@@ -12,7 +12,6 @@
 mod bmp;
 mod convert;
 mod dither;
-mod inflate;
 mod jpeg;
 mod pngle;
 mod progressive;

@@ -1,14 +1,19 @@
 //! Streaming PNG decoder: a literal port of pngle 1.0.2 (kikuchan, MIT), the decoder of the
 //! C++ firmware. Bytes are fed in pieces of any size; every pixel goes to a [`PngSink`] as RGBA
 //! as soon as its scanline bytes are unfiltered. Memory does not depend on the image height:
-//! one scanline and a few bytes (`scanline_ringbuf`), the 32 KiB inflate dictionary and the
-//! inflate tables (about 11 KiB), the palette and tRNS.
+//! one scanline and a few bytes (`scanline_ringbuf`), the inflater of `miniz_oxide` (its 32 KiB
+//! dictionary and tables, about 43 KiB), a 1 KiB output buffer, the palette and tRNS.
 //!
-//! As in the firmware, no display gamma is set, so gAMA is read and has no effect. Decoded
-//! bytes reach the scanline decoder only when the dictionary is full or the zlib stream ends,
-//! exactly as in pngle; [`crate::inflate`] is a literal port of the tinfl it calls.
+//! As in the firmware, no display gamma is set, so gAMA is read and has no effect. Where pngle
+//! bundles the tinfl inflater of miniz 1.15, the zlib stream goes through
+//! `miniz_oxide::inflate::stream` (the inflater the rest of the firmware uses) and inflated
+//! bytes are unfiltered as they come out, not when the dictionary is full.
 
-use crate::inflate::{DICT_SIZE, Inflater, Status};
+use miniz_oxide::inflate::stream::{InflateState, inflate};
+use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
+
+/// The buffer the inflater writes into before the bytes are unfiltered.
+const INFLATE_OUTPUT: usize = 1024;
 
 /// Why pngle stopped (its `pngle_error` strings).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,8 +143,8 @@ fn paeth(a: i32, b: i32, c: i32) -> i32 {
     }
 }
 
-/// `pngle_t`. On the heap: the 32 KiB dictionary, the inflate tables (about 11 KiB), one
-/// scanline, the palette and tRNS.
+/// `pngle_t`. On the heap: the inflater (its 32 KiB dictionary and tables), its output buffer,
+/// one scanline, the palette and tRNS.
 pub(crate) struct PngDecoder {
     hdr: PngHeader,
     /// 0 until IHDR is read.
@@ -159,11 +164,13 @@ pub(crate) struct PngDecoder {
     drawing_x: u32,
     drawing_y: u32,
     interlace_pass: usize,
-    /// `None` until the first IDAT (`next_out == NULL`); else the offset in `lz_buf`.
-    next_out: Option<usize>,
-    avail_out: usize,
-    inflater: Inflater,
-    lz_buf: Vec<u8>,
+    /// An IDAT chunk was seen (`next_out != NULL` in pngle).
+    idat_seen: bool,
+    inflater: Box<InflateState>,
+    /// The end of the zlib stream was reached: IDAT bytes after it are not taken, as tinfl took
+    /// none once it was done.
+    inflate_done: bool,
+    out_buf: Vec<u8>,
 }
 
 impl PngDecoder {
@@ -187,10 +194,10 @@ impl PngDecoder {
             drawing_x: 0,
             drawing_y: 0,
             interlace_pass: 0,
-            next_out: None,
-            avail_out: 0,
-            inflater: Inflater::new(),
-            lz_buf: vec![0; DICT_SIZE],
+            idat_seen: false,
+            inflater: InflateState::new_boxed(DataFormat::Zlib),
+            inflate_done: false,
+            out_buf: vec![0; INFLATE_OUTPUT],
         }
     }
 
@@ -279,10 +286,7 @@ impl PngDecoder {
             CHUNK_IDAT if self.channels == 0 => Some(PngError::NoIhdr),
             CHUNK_IDAT if self.hdr.color_type == 3 && self.palette.is_none() => Some(PngError::NoPlte),
             CHUNK_IDAT => {
-                if self.next_out.is_none() {
-                    self.next_out = Some(0);
-                    self.avail_out = DICT_SIZE;
-                }
+                self.idat_seen = true;
                 None
             }
             CHUNK_PLTE if remain == 0 => Some(PngError::PlteSize),
@@ -296,7 +300,7 @@ impl PngDecoder {
                 self.n_palettes = 0;
                 None
             }
-            CHUNK_IEND if self.next_out.is_none() => Some(PngError::NoIdat),
+            CHUNK_IEND if !self.idat_seen => Some(PngError::NoIdat),
             CHUNK_IEND if remain > 0 => Some(PngError::IendSize),
             CHUNK_TRNS if remain == 0 => Some(PngError::TrnsSize),
             CHUNK_TRNS if self.channels == 0 => Some(PngError::NoIhdr),
@@ -361,27 +365,34 @@ impl PngDecoder {
                 Ok(13)
             }
             CHUNK_IDAT => {
-                if buf.is_empty() {
+                if buf.is_empty() || self.inflate_done {
                     return Ok(0);
                 }
-                let next_out = self.next_out.unwrap_or(0);
-                let (status, in_bytes, out_bytes) = self.inflater.decompress(buf, &mut self.lz_buf, next_out);
-                if status.is_error() {
-                    return Err(self.fail(PngError::Inflate));
+                let mut taken = 0;
+                loop {
+                    let result = inflate(&mut self.inflater, &buf[taken..], &mut self.out_buf, MZFlush::None);
+                    taken += result.bytes_consumed;
+                    match result.status {
+                        Ok(MZStatus::StreamEnd) => self.inflate_done = true,
+                        // No progress without more input.
+                        Ok(_) | Err(MZError::Buf) => {}
+                        Err(_) => return Err(self.fail(PngError::Inflate)),
+                    }
+                    let written = result.bytes_written;
+                    if written > 0 {
+                        let out_buf = std::mem::take(&mut self.out_buf);
+                        let drawn = self.on_data(&out_buf[..written], sink);
+                        self.out_buf = out_buf;
+                        drawn?;
+                    }
+                    let stalled = result.bytes_consumed == 0 && written == 0;
+                    // A full output buffer may leave inflated bytes waiting in the inflater.
+                    let drained = taken == buf.len() && written < self.out_buf.len();
+                    if self.inflate_done || stalled || drained {
+                        break;
+                    }
                 }
-                self.next_out = Some(next_out + out_bytes);
-                self.avail_out -= out_bytes;
-                if status == Status::Done || self.avail_out == 0 {
-                    // The only chance to see the dictionary: hand it on whole.
-                    let n = DICT_SIZE - self.avail_out;
-                    let lz_buf = std::mem::take(&mut self.lz_buf);
-                    let result = self.on_data(&lz_buf[..n], sink);
-                    self.lz_buf = lz_buf;
-                    result?;
-                    self.next_out = Some(0);
-                    self.avail_out = DICT_SIZE;
-                }
-                Ok(in_bytes)
+                Ok(taken)
             }
             CHUNK_PLTE => {
                 if buf.len() < 3 {

@@ -12,6 +12,9 @@ rust-version.workspace = true
 # The test images, the goldens, the C++ oracles and the build tooling stay in the repository.
 include = ["/src", "/Cargo.toml", "/README.md", "/LICENSE-*", "/NOTICE"]
 
+[dependencies]
+miniz_oxide = "0.9"
+
 [lints]
 workspace = true
 
