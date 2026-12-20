@@ -46,12 +46,21 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
 
 ## Limits and security
 
-| Input | Limits |
-|---|---|
-| BMP | at most 2048 x 3072 pixels (`MAX_WIDTH`, `MAX_HEIGHT`); one source row at a time |
-| Baseline JPEG | at most 2048 x 3072 pixels converted; one row of MCUs, at most 64 KiB of luma (`MAX_MCU_ROW_BYTES`) |
-| Progressive JPEG | 20 x 20 to 2048 x 3072 pixels; at most 512 KiB of file (`MAX_FILE_BYTES`), read through a 512-byte window; 32 luma scans (`MAX_LUMA_SCANS`); 16 Huffman tables at a time (`TABLE_POOL`) |
-| PNG | at most 2048 x 3072 pixels (`MAX_PNG_WIDTH`, `MAX_PNG_HEIGHT`); scanlines of at most 64 KiB (`MAX_SCANLINE_BYTES`); the inflater of `miniz_oxide` (a 32 KiB dictionary and its tables); a 1 KiB read buffer |
+One `MemoryBudget` in `ConvertConfig::budget` bounds every conversion: `bytes` of working memory
+(the decoder and the pipeline together) and the largest source image (`max_width` x
+`max_height`). Each decoder estimates its memory from the header, adds the pipeline's rows and
+refuses an image over the budget as `ConvertError::TooLarge` before it allocates anything large.
+Memory never depends on the image height or the file size. `MemoryBudget::DEFAULT` (120 KiB,
+2048 x 3072) takes what the converters took before budgets; the reader gives each board its own
+(see [paperust](https://github.com/paperust/paperust)).
+
+| Input | Memory, besides the pipeline | Fixed limits |
+|---|---|---|
+| BMP | one stored row | `BmpReader::new`: 2048 x 3072 (`MAX_WIDTH`, `MAX_HEIGHT`); the converter uses the budget's size |
+| Baseline JPEG | the decoder (about 2 KiB) and one row of MCUs of luma (8 or 16 rows) | 16384 x 16384 (picojpeg) |
+| Progressive JPEG | about 10 KiB of tables and one band of coefficients (`band_bytes`: 136 bytes per block of the band, plus 64 bytes per block column) | at least 20 x 20; a file under 4 GiB, read through a 512-byte window; 32 luma scans (`MAX_LUMA_SCANS`); 16 Huffman tables at a time (`TABLE_POOL`) |
+| PNG | the inflater of `miniz_oxide` (a 32 KiB dictionary and its tables), a 1 KiB read buffer, two scanlines | not interlaced |
+| Pipeline | the source row, one output row of sums (when scaling), the output row and three rows of dithering error | |
 
 - Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
   checksums, too many scans) end in an error, never in a panic or unbounded memory.
@@ -70,7 +79,7 @@ use paperust_image::{ConvertConfig, ConvertError, convert_image};
 
 /// Converts a picture into a 2-bit BMP that fits 464 x 765 pixels.
 fn convert(input: &str, output: &str) -> Result<(), ConvertError> {
-    let config = ConvertConfig { max_width: 464, max_height: 765, one_bit: false, progressive_jpeg: true };
+    let config = ConvertConfig::new(464, 765, false);
     let input = BufReader::new(File::open(input)?);
     let mut output = BufWriter::new(File::create(output)?);
     convert_image(input, &mut output, &config, &mut || false)?;

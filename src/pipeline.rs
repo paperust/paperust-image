@@ -4,8 +4,9 @@
 
 use std::io::{self, Write};
 
+use crate::bmp::row_size;
 use crate::convert::{ConvertConfig, ConvertError, RowEncoder};
-use crate::scale::RowScaler;
+use crate::scale::{RowScaler, fit_size};
 
 /// The size of the image a [`RowSource`] decodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,4 +124,18 @@ impl<S: RowSource> Pipeline<S> {
         }
         Ok(())
     }
+}
+
+/// The memory of the [`Pipeline`] that converts an image of `width` x `height` with `config`:
+/// the source row, the scaler's sums and counts, the output row and the dithering rows.
+pub(crate) fn pipeline_bytes(width: u32, height: u32, config: &ConvertConfig) -> usize {
+    let size = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    let (max_width, max_height) = (config.max_width, config.max_height);
+    let (out_width, _) = fit_size(size(width), size(height), max_width, max_height);
+    let out_width = usize::try_from(out_width).unwrap_or(usize::MAX);
+    let scaling = max_width > 0 && max_height > 0 && (size(width) > max_width || size(height) > max_height);
+    let scaler = if scaling { out_width.saturating_mul(9) } else { 0 };
+    let bpp = if config.one_bit { 1 } else { 2 };
+    let dither = out_width.saturating_add(4).saturating_mul(3 * 2);
+    (width as usize).saturating_add(scaler).saturating_add(row_size(out_width, bpp)).saturating_add(dither)
 }

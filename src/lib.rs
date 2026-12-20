@@ -11,6 +11,7 @@
 //! (`tests/snapshots.rs`).
 
 mod bmp;
+mod budget;
 mod convert;
 mod dither;
 mod jpeg;
@@ -21,6 +22,7 @@ mod scale;
 mod thumbnail;
 
 pub use bmp::{BmpError, BmpReader, BmpRows, MAX_HEIGHT, MAX_WIDTH, row_size, write_header};
+pub use budget::MemoryBudget;
 pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
     convert_png, convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,

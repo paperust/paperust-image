@@ -5,7 +5,8 @@
 //! coefficients, the decoder first indexes the scans (where each one's entropy data starts and
 //! ends), then keeps a cursor in every scan that covers luma and, band by band, advances all of
 //! them over the blocks of that band, so only one band of coefficients is in memory. The file is
-//! read at random, through a 512-byte window; files over 512 KiB are refused, as in C++.
+//! read at random, through a 512-byte window; its size does not matter (C++ refused files over
+//! 512 KiB, which real covers are).
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -69,8 +70,9 @@ const TABLE_POOL: usize = 16;
 /// Tables that get a lookup table for codes of up to 8 bits.
 const MAX_LOOKAHEADS: usize = 6;
 const INPUT_BUFFER: usize = 512;
-/// Largest file decoded: the decoder reads it at random, scan by scan.
-const MAX_FILE_BYTES: u64 = 512 * 1024;
+/// Largest file decoded: the decoder reads it at random, scan by scan, at 32-bit positions.
+/// Memory does not depend on it.
+const MAX_FILE_BYTES: u64 = u32::MAX as u64;
 
 #[rustfmt::skip]
 const ZIGZAG: [u8; 64] = [
@@ -418,12 +420,7 @@ fn parse_huffman_tables<R: Read + Seek>(st: &mut Tables, src: &mut Source<R>, mu
 }
 
 fn valid_geometry(info: &ProgressiveInfo) -> bool {
-    if info.width < 20
-        || info.width > 2048
-        || info.height < 20
-        || info.height > 3072
-        || (info.component_count != 1 && info.component_count != 3)
-    {
+    if info.width < 20 || info.height < 20 || (info.component_count != 1 && info.component_count != 3) {
         return false;
     }
     let (mut max_h, mut max_v) = (1, 1);
@@ -1121,6 +1118,11 @@ pub fn band_bytes(info: &ProgressiveInfo) -> usize {
     let g = geometry_for(info);
     let blocks = usize::from(g.band_block_rows) * usize::from(g.padded_cols);
     blocks * (8 + 64 * 2) + 64 * usize::from(g.padded_cols)
+}
+
+/// The memory of [`ProgressiveDecoder`] for an image: its tables and [`band_bytes`].
+pub(crate) fn progressive_decoder_bytes(info: &ProgressiveInfo) -> usize {
+    std::mem::size_of::<Tables>() + band_bytes(info)
 }
 
 /// Reads the frame header: the size and components of a progressive JPEG, or why it cannot be
