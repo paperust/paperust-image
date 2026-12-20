@@ -7,10 +7,10 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use crate::bmp::{BmpError, BmpReader, BmpRows, row_size, write_header};
 use crate::budget::MemoryBudget;
 use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone};
-use crate::jpeg::{JpegDecoder, JpegError, JpegRows, decode_mcu_row, jpeg_decoder_bytes};
-use crate::pipeline::{Pipeline, RowSource, pipeline_bytes};
+use crate::jpeg::{JpegDecoder, JpegError, JpegRows};
+use crate::pipeline::{Pipeline, pipeline_bytes};
 use crate::png::{PngError, PngRows};
-use crate::progressive::{self, ProgressiveDecoder, ProgressiveError, progressive_decoder_bytes, progressive_error};
+use crate::progressive::{self, ProgressiveDecoder, ProgressiveError, progressive_error};
 
 /// The kind of an image file, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +102,13 @@ pub enum ConvertError {
     /// A format or an encoding the converter does not handle: interlaced PNG, arithmetic-coded
     /// JPEG, progressive JPEG where it is switched off.
     Unsupported,
-    /// Larger than the converter accepts.
+    /// Larger than the converter accepts: over the size limits or the bytes of the budget.
     TooLarge,
+    /// A buffer within the budget could not be allocated: the heap is fragmented or short.
+    /// Another time may succeed.
+    OutOfMemory,
+    /// A [`RowSource`] was asked for a row past its last.
+    InvalidData,
     /// Writing the output failed.
     Io(io::Error),
     /// `should_abort` asked to stop.
@@ -246,9 +251,7 @@ pub fn convert_bmp<R: Read + Seek, W: Write>(
         Err(BmpError::ImageTooLarge) => return Err(ConvertError::TooLarge),
         reader => reader?,
     };
-    let rows = BmpRows::new(reader)?;
-    let info = rows.info();
-    config.check_budget(info.width, info.height, rows.decoder_bytes())?;
+    let rows = BmpRows::new(reader, config)?;
     Pipeline::new(rows, config)?.run(out, should_abort)
 }
 
@@ -321,28 +324,7 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
         return Err(ConvertError::Aborted);
     }
     let decoder = JpegDecoder::new(input)?;
-    let info = decoder.info();
-    config.check_budget(u32::from(info.width), u32::from(info.height), jpeg_decoder_bytes(&info))?;
-    Pipeline::new(JpegRows::new(decoder), config)?.run(out, should_abort)
-}
-
-/// Decodes the luma of a baseline JPEG row by row, top first, one row of MCUs at a time (the
-/// width by 8 or 16 bytes), and hands every row of the image width to `row`.
-pub fn decode_jpeg_rows<R: Read>(
-    decoder: &mut JpegDecoder<R>,
-    should_abort: &mut dyn FnMut() -> bool,
-    row: &mut dyn FnMut(&[u8]) -> Result<(), ConvertError>,
-) -> Result<(), ConvertError> {
-    let info = decoder.info();
-    let (width, height, mcu_height) = (usize::from(info.width), usize::from(info.height), usize::from(info.mcu_height));
-    let mut rows = vec![0u8; width * mcu_height];
-    for mcu_y in 0..usize::from(info.mcus_per_col) {
-        decode_mcu_row(decoder, &mut rows, should_abort)?;
-        for line in rows.chunks_exact(width).take(height.saturating_sub(mcu_y * mcu_height)) {
-            row(line)?;
-        }
-    }
-    Ok(())
+    Pipeline::new(JpegRows::new(decoder, config)?, config)?.run(out, should_abort)
 }
 
 /// Which JPEG decoder a file needs.
@@ -432,8 +414,7 @@ pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
         return Err(ConvertError::Aborted);
     }
     let info = progressive::probe(&mut input, should_abort).map_err(progressive_error)?;
-    config.check_budget(u32::from(info.width), u32::from(info.height), progressive_decoder_bytes(&info))?;
-    let decoder = ProgressiveDecoder::new(input, &info, should_abort).map_err(progressive_error)?;
+    let decoder = ProgressiveDecoder::new(input, &info, config, should_abort)?;
     Pipeline::new(decoder, config)?.run(out, should_abort)
 }
 
@@ -441,8 +422,8 @@ pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
 /// from pngle 1.0.2) gives every row as gray by [`crate::luminance`], laid on white by its
 /// alpha, and each row takes the same scaling, tone curve and dithering as every image. The
 /// file is read 1 KiB at a time as in C++, so damaged files fail where C++ fails. Memory does
-/// not depend on the height: about 46 KiB of decoder, two scanlines and the output rows, within
-/// the budget.
+/// not depend on the height: about 44 KiB of decoder (the inflater of `miniz_oxide`, made once IHDR is
+/// within the budget), one scanline, a row of gray and the pipeline's rows, within the budget.
 ///
 /// Interlaced PNG is refused as unsupported (a deliberate difference): its rows only complete
 /// in the last pass, which needs the whole image in memory; C++ takes the pixels of every pass
@@ -493,7 +474,7 @@ pub fn convert_image<R: Read + Seek, W: Write>(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
-    use crate::progressive::{ComponentInfo, ProgressiveInfo};
+    use crate::progressive::{ComponentInfo, ProgressiveInfo, progressive_decoder_bytes};
 
     fn progressive(width: u16, height: u16, h: u8, v: u8) -> ProgressiveInfo {
         let luma = ComponentInfo { id: 1, horizontal: h, vertical: v, quantizer: 0 };

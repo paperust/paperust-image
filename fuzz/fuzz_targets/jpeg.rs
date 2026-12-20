@@ -3,9 +3,9 @@
 use std::io::Cursor;
 
 use libfuzzer_sys::fuzz_target;
-use paperust_image::{ConvertConfig, JpegDecoder, convert_image, convert_jpeg};
+use paperust_image::{ConvertConfig, JpegDecoder, MemoryBudget, convert_image, convert_jpeg};
 
-/// MCUs decoded directly; the converter itself refuses images over 2048 x 3072.
+/// MCUs decoded directly; the converter refuses images over its budget.
 const MAX_MCUS: usize = 20_000;
 
 // A JPEG from the card: the baseline decoder alone, its conversion at two sizes, and the
@@ -24,4 +24,9 @@ fuzz_target!(|data: &[u8]| {
     }
     let config = ConvertConfig::new(120, 90, false);
     let _ = convert_image(Cursor::new(data), &mut std::io::sink(), &config, &mut || false);
+    // Within a budget that refuses most frames, and within the X4 Pro's.
+    for budget in [MemoryBudget::new(8 * 1024, 2048, 3072), MemoryBudget::new(1 << 20, 8192, 8192)] {
+        let config = ConvertConfig { budget, ..ConvertConfig::new(120, 90, true) };
+        let _ = convert_image(Cursor::new(data), &mut std::io::sink(), &config, &mut || false);
+    }
 });

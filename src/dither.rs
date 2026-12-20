@@ -225,8 +225,9 @@ impl Levels {
 }
 
 /// Floyd-Steinberg error diffusion on a serpentine path, to black and white or to the four
-/// levels of the panel: the error spreads 7/16 ahead, 3/16, 5/16 and 1/16 to the row below,
-/// and each row runs the other way from the one before.
+/// levels of the panel: the error spreads 7/16 ahead, 3/16, 5/16 and 1/16 to the row below
+/// (the last share is the remainder of the rounding), and each row runs the other way from the
+/// one before. Error past the ends of a row is dropped.
 ///
 /// ```text
 ///          X   7/16
@@ -260,11 +261,13 @@ impl FloydSteinbergDitherer {
             levels[x] = level;
             let error = adjusted - value;
             let (ahead, behind) = if self.left_to_right { (cell + 1, cell - 1) } else { (cell - 1, cell + 1) };
-            // At most 255 * 7 / 16 in size: the cells hold the sum of a few such shares.
-            current[ahead] = current[ahead].saturating_add((error * 7 / 16) as i16);
-            next[behind] = next[behind].saturating_add((error * 3 / 16) as i16);
-            next[cell] = next[cell].saturating_add((error * 5 / 16) as i16);
-            next[ahead] = next[ahead].saturating_add((error / 16) as i16);
+            // At most 255 * 7 / 16 in size: the cells hold the sum of a few such shares. The last
+            // share takes what the rounding of the others left, so no error is lost.
+            let (seven, three, five) = (error * 7 / 16, error * 3 / 16, error * 5 / 16);
+            current[ahead] = current[ahead].saturating_add(seven as i16);
+            next[behind] = next[behind].saturating_add(three as i16);
+            next[cell] = next[cell].saturating_add(five as i16);
+            next[ahead] = next[ahead].saturating_add((error - seven - three - five) as i16);
         }
         self.rows.swap(0, 1);
         self.rows[1].fill(0);

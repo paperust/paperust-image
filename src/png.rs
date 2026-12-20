@@ -177,7 +177,8 @@ pub struct PngRows<R> {
     chunk_remain: u32,
     crc32: u32,
     idat_seen: bool,
-    inflater: Box<InflateState>,
+    /// Made once IHDR is within the budget.
+    inflater: Option<Box<InflateState>>,
     /// The end of the zlib stream was reached: IDAT bytes after it are not taken, as pngle took
     /// none once its inflater was done.
     inflate_done: bool,
@@ -249,7 +250,7 @@ impl<R: Read> PngRows<R> {
             chunk_remain: 0,
             crc32: 0,
             idat_seen: false,
-            inflater: InflateState::new_boxed(DataFormat::Zlib),
+            inflater: None,
             inflate_done: false,
             inflate_pending: false,
             line: Vec::new(),
@@ -516,6 +517,7 @@ impl<R: Read> PngRows<R> {
         }
         line.resize(stride, 0);
         gray.resize(self.hdr.width as usize, 0);
+        self.inflater = Some(InflateState::new_boxed(DataFormat::Zlib));
         (self.line, self.gray, self.filled, self.filter) = (line, gray, 0, None);
         Ok(())
     }
@@ -549,7 +551,9 @@ impl<R: Read> PngRows<R> {
             return Ok((0, false));
         }
         let input = &self.buffer[self.start..self.start + len];
-        let result = inflate(&mut self.inflater, input, output, MZFlush::None);
+        // pngle refuses IDAT before IHDR, which makes the inflater.
+        let Some(inflater) = self.inflater.as_mut() else { return Err(ConvertError::Png(PngError::NoIhdr)) };
+        let result = inflate(inflater, input, output, MZFlush::None);
         match result.status {
             Ok(MZStatus::StreamEnd) => self.inflate_done = true,
             // No progress without more input.
@@ -722,6 +726,9 @@ impl<R: Read> RowSource for PngRows<R> {
     }
 
     fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        if self.rows_done >= self.hdr.height {
+            return Err(ConvertError::InvalidData);
+        }
         if let Stop::InputEnded = self.read_to(Goal::Row, should_abort)? {
             return Err(ConvertError::Png(PngError::Incomplete));
         }

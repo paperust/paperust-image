@@ -10,7 +10,8 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use crate::convert::ConvertError;
+use crate::budget::MemoryBudget;
+use crate::convert::{ConvertConfig, ConvertError};
 use crate::pipeline::{RowSource, SourceInfo};
 
 /// Why a progressive JPEG cannot be decoded (`ProgressiveJpeg::Result`).
@@ -22,6 +23,10 @@ pub enum ProgressiveError {
     Aborted,
     /// The band callback asked to stop.
     Stopped,
+    /// The decoder of the image would not fit the budget it was given.
+    TooLarge,
+    /// A buffer within the budget could not be allocated (a fragmented heap).
+    OutOfMemory,
 }
 
 type Outcome<T = ()> = Result<T, ProgressiveError>;
@@ -108,11 +113,14 @@ struct Window {
     buffer: [u8; INPUT_BUFFER],
     start: u32,
     length: u16,
+    /// Where the input stands, when known: a window that follows the last one is read without
+    /// a seek, which would throw away the buffer of a `BufReader`.
+    input_at: Option<u32>,
 }
 
 impl Window {
     fn new(size: u32) -> Self {
-        Self { size, failure: None, buffer: [0; INPUT_BUFFER], start: 0, length: 0 }
+        Self { size, failure: None, buffer: [0; INPUT_BUFFER], start: 0, length: 0, input_at: None }
     }
 }
 
@@ -136,16 +144,19 @@ impl<R: Read + Seek> Source<'_, R> {
                 return -1;
             }
             let requested = (INPUT_BUFFER as u32).min(self.win.size - pos) as usize;
-            let read = self
-                .input
-                .seek(SeekFrom::Start(u64::from(pos)))
-                .and_then(|_| self.input.read_exact(&mut self.win.buffer[..requested]));
+            let seek = match self.win.input_at {
+                Some(at) if at == pos => Ok(()),
+                _ => self.input.seek(SeekFrom::Start(u64::from(pos))).map(|_| ()),
+            };
+            let read = seek.and_then(|()| self.input.read_exact(&mut self.win.buffer[..requested]));
             if read.is_err() {
                 self.win.failure = Some(ProgressiveError::Io);
+                self.win.input_at = None;
                 return -1;
             }
             self.win.start = pos;
             self.win.length = requested as u16;
+            self.win.input_at = Some(pos + requested as u32);
         }
         i32::from(self.win.buffer[(pos - self.win.start) as usize])
     }
@@ -439,6 +450,8 @@ fn valid_geometry(info: &ProgressiveInfo) -> bool {
         && info.max_vertical == max_v
         && info.components[0].horizontal == max_h
         && info.components[0].vertical == max_v
+        // The band's stride is passed on as a `u16` (`BandSink`).
+        && usize::from(geometry_for(info).padded_cols) * 8 <= usize::from(u16::MAX)
 }
 
 fn supported_color(info: &ProgressiveInfo, adobe_transform: i32) -> bool {
@@ -1205,14 +1218,25 @@ fn probe_frame<R: Read + Seek>(
 /// Decodes the luma of a progressive JPEG whose frame [`probe`] read, and hands it to `band`
 /// eight rows at a time (fewer at the bottom): `band(y, pixels, width, rows, stride)`, where row
 /// `r` of the band is `pixels[r * stride..][..width]`. A `false` from `band` stops decoding with
-/// [`ProgressiveError::Stopped`]. Memory: about 12 KiB of tables plus [`band_bytes`]. The
-/// position of `input` is kept.
+/// [`ProgressiveError::Stopped`]. Memory: about 12 KiB of tables plus [`band_bytes`], which
+/// must fit `budget` (its size limits and its bytes), or [`ProgressiveError::TooLarge`] before
+/// anything is allocated. The position of `input` is kept.
 pub fn decode<R: Read + Seek>(
     input: &mut R,
     info: &ProgressiveInfo,
+    budget: &MemoryBudget,
     should_abort: &mut dyn FnMut() -> bool,
     band: &mut BandSink,
 ) -> Outcome {
+    if !valid_geometry(info) {
+        return Err(ProgressiveError::InvalidData);
+    }
+    if u32::from(info.width) > budget.max_width
+        || u32::from(info.height) > budget.max_height
+        || progressive_decoder_bytes(info) > budget.bytes
+    {
+        return Err(ProgressiveError::TooLarge);
+    }
     let entry = input.stream_position().map_err(|_| ProgressiveError::Io)?;
     let result = decode_bands(&mut *input, info, should_abort, band);
     input.seek(SeekFrom::Start(entry)).map_err(|_| ProgressiveError::Io)?;
@@ -1225,7 +1249,7 @@ fn decode_bands<R: Read + Seek>(
     should_abort: &mut dyn FnMut() -> bool,
     band: &mut BandSink,
 ) -> Outcome {
-    let mut decoder = ProgressiveDecoder::new(input, info, should_abort)?;
+    let mut decoder = ProgressiveDecoder::open(input, info, should_abort)?;
     while let Some((y, rows)) = decoder.next_block_row(should_abort)? {
         if !band(y, &decoder.pixels, decoder.info.width, rows, decoder.stride() as u16) {
             return Err(ProgressiveError::Stopped);
@@ -1253,12 +1277,38 @@ pub struct ProgressiveDecoder<R> {
     /// The rows of the last row of blocks not yet taken by [`RowSource::next_row`].
     row: u16,
     rows: u16,
+    /// The rows given by [`RowSource::next_row`].
+    rows_given: u32,
+}
+
+/// An empty vector with room for `len` elements, or [`ProgressiveError::OutOfMemory`].
+fn try_zeroed<T: Clone + Default>(len: usize) -> Outcome<Vec<T>> {
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(len).map_err(|_| ProgressiveError::OutOfMemory)?;
+    buffer.resize(len, T::default());
+    Ok(buffer)
 }
 
 impl<R: Read + Seek> ProgressiveDecoder<R> {
     /// Indexes the scans of the file, whose frame [`probe`] read as `info`, and makes the buffers
-    /// of one band. Decoding starts at the beginning of `input`, wherever it is.
-    pub fn new(mut input: R, info: &ProgressiveInfo, should_abort: &mut dyn FnMut() -> bool) -> Outcome<Self> {
+    /// of one band. Decoding starts at the beginning of `input`, wherever it is. The decoder and
+    /// the pipeline of `config` must fit its budget, or [`ConvertError::TooLarge`] before anything
+    /// is allocated; a band that cannot be allocated is [`ConvertError::OutOfMemory`].
+    pub fn new(
+        input: R,
+        info: &ProgressiveInfo,
+        config: &ConvertConfig,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> Result<Self, ConvertError> {
+        if !valid_geometry(info) {
+            return Err(ConvertError::Progressive(ProgressiveError::InvalidData));
+        }
+        config.check_budget(u32::from(info.width), u32::from(info.height), progressive_decoder_bytes(info))?;
+        Self::open(input, info, should_abort).map_err(progressive_error)
+    }
+
+    /// [`Self::new`] once the budget is checked.
+    fn open(mut input: R, info: &ProgressiveInfo, should_abort: &mut dyn FnMut() -> bool) -> Outcome<Self> {
         let size = input.seek(SeekFrom::End(0)).map_err(|_| ProgressiveError::Io)?;
         if !valid_geometry(info) {
             return Err(ProgressiveError::InvalidData);
@@ -1287,13 +1337,14 @@ impl<R: Read + Seek> ProgressiveDecoder<R> {
             info: *info,
             g,
             cursors,
-            masks: vec![0; band_blocks],
-            coefs: vec![0; band_blocks * 64],
-            pixels: vec![0; stride * 8],
+            masks: try_zeroed(band_blocks)?,
+            coefs: try_zeroed(band_blocks * 64)?,
+            pixels: try_zeroed(stride * 8)?,
             band: 0,
             block_row: 0,
             row: 0,
             rows: 0,
+            rows_given: 0,
         })
     }
 
@@ -1367,6 +1418,9 @@ impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
     }
 
     fn next_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<&[u8], ConvertError> {
+        if self.rows_given >= u32::from(self.info.height) {
+            return Err(ConvertError::InvalidData);
+        }
         if self.row == self.rows {
             let Some((_, rows)) = self.next_block_row(should_abort).map_err(progressive_error)? else {
                 return Err(ConvertError::Progressive(ProgressiveError::InvalidData));
@@ -1376,6 +1430,7 @@ impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
         let width = usize::from(self.info.width);
         let row = usize::from(self.row);
         self.row += 1;
+        self.rows_given += 1;
         Ok(&self.pixels[row * self.stride()..][..width])
     }
 
@@ -1388,6 +1443,8 @@ impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
 pub(crate) fn progressive_error(error: ProgressiveError) -> ConvertError {
     match error {
         ProgressiveError::Aborted => ConvertError::Aborted,
+        ProgressiveError::TooLarge => ConvertError::TooLarge,
+        ProgressiveError::OutOfMemory => ConvertError::OutOfMemory,
         error => ConvertError::Progressive(error),
     }
 }

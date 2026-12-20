@@ -4,8 +4,8 @@
 use std::io::Cursor;
 
 use paperust_image::{
-    BmpError, BmpReader, ConvertConfig, ConvertError, ImageFormat, adjust_pixel, convert_bmp, detect_format, luminance,
-    quantize_1bit, quantize_simple,
+    BmpError, BmpReader, ConvertConfig, ConvertError, ImageFormat, RowSource, adjust_pixel, convert_bmp, detect_format,
+    luminance, quantize_1bit, quantize_simple,
 };
 
 /// A BMP with a 40-byte info header: `palette` as BGRX entries, `rows` in storage order, each
@@ -445,14 +445,14 @@ fn the_decoder_reports_the_frame() {
 /// black stripes; this port does not.
 #[test]
 fn vertically_subsampled_jpegs_decode_whole() {
-    let mut decoder = paperust_image::JpegDecoder::new(Cursor::new(image("jpeg440.jpg"))).unwrap();
+    let decoder = paperust_image::JpegDecoder::new(Cursor::new(image("jpeg440.jpg"))).unwrap();
     assert_eq!(decoder.info().scan_type, paperust_image::ScanType::YH1V2);
+    let mut rows = paperust_image::JpegRows::new(decoder, &ConvertConfig::default()).unwrap();
     let mut luma = Vec::new();
-    paperust_image::decode_jpeg_rows(&mut decoder, &mut || false, &mut |row| {
-        luma.extend_from_slice(row);
-        Ok(())
-    })
-    .unwrap();
+    for _ in 0..rows.info().height {
+        luma.extend_from_slice(rows.next_row(&mut || false).unwrap());
+    }
+    assert!(matches!(rows.next_row(&mut || false), Err(ConvertError::InvalidData)), "no row past the last");
     let reference = image("jpeg440.y.pgm");
     let reference = &reference[reference.len() - 180 * 120..];
     assert_eq!(luma.len(), reference.len());
@@ -714,4 +714,102 @@ fn linear_light_averaging() {
     }
     assert_eq!(gamma_mean, [127, 127]);
     assert_eq!(linear_mean, [188, 188]);
+}
+
+/// `jpeg` with the size in its frame header set to `width` x `height`.
+fn with_frame_size(mut jpeg: Vec<u8>, width: u16, height: u16) -> Vec<u8> {
+    let at = jpeg.windows(2).position(|pair| pair[0] == 0xFF && matches!(pair[1], 0xC0 | 0xC2)).unwrap();
+    jpeg[at + 5..at + 7].copy_from_slice(&height.to_be_bytes());
+    jpeg[at + 7..at + 9].copy_from_slice(&width.to_be_bytes());
+    jpeg
+}
+
+/// Every public decoder entry point checks its budget against the header before it allocates
+/// the buffers the header asks for, and refuses headers of the largest sizes.
+#[test]
+fn hostile_headers_are_refused_before_allocating() {
+    use paperust_image::{
+        BmpRows, JpegDecoder, JpegRows, MemoryBudget, PngError, PngRows, ProgressiveDecoder, ProgressiveError,
+        ProgressiveInfo, decode_progressive, probe_progressive,
+    };
+    let default = ConvertConfig::default();
+    let wide = MemoryBudget::new(64 * 1024, 65535, 65535);
+    let in_wide = ConvertConfig { budget: wide, ..ConvertConfig::default() };
+
+    // Baseline JPEG: a frame of 65535 x 65535 asks for 1 MiB of MCU rows.
+    let mut reached = 0;
+    for (width, height) in [(65535, 65535), (65535, 8), (16384, 8), (2049, 8)] {
+        let jpeg = with_frame_size(image("jpeg420.jpg"), width, height);
+        // picojpeg refuses some sizes itself.
+        let Ok(decoder) = JpegDecoder::new(Cursor::new(jpeg.clone())) else { continue };
+        assert!(matches!(JpegRows::new(decoder, &default), Err(ConvertError::TooLarge)), "{width}x{height}");
+        let decoder = JpegDecoder::new(Cursor::new(jpeg)).unwrap();
+        let fits = width <= 2049;
+        assert_eq!(JpegRows::new(decoder, &in_wide).is_ok(), fits, "{width}x{height}");
+        reached += 1;
+    }
+    assert!(reached >= 2, "the budget is what refuses most of them");
+
+    // Progressive JPEG: 65535 wide would make a band stride past `u16`; 8000 x 8000 is over the
+    // default budget, for the converter and for the band decoder alike.
+    let progressive = image("jpeg_progressive.jpg");
+    let real = probe_progressive(&mut Cursor::new(progressive.clone()), &mut || false).unwrap();
+    let decode = |width: u16, height: u16, budget: &MemoryBudget| {
+        // The entry points take a frame from anywhere, not only from `probe_progressive`.
+        let info = ProgressiveInfo { width, height, ..real };
+        let rows = ProgressiveDecoder::new(Cursor::new(progressive.clone()), &info, &default, &mut || false).err();
+        let mut file = Cursor::new(progressive.clone());
+        let bands = decode_progressive(&mut file, &info, budget, &mut || false, &mut |_, _, _, _, _| true);
+        (rows, bands)
+    };
+    let (rows, bands) = decode(65535, 65535, &wide);
+    assert!(matches!(rows, Some(ConvertError::Progressive(ProgressiveError::InvalidData))));
+    assert_eq!(bands, Err(ProgressiveError::InvalidData));
+    let (rows, bands) = decode(8000, 8000, &MemoryBudget::DEFAULT);
+    assert!(matches!(rows, Some(ConvertError::TooLarge)));
+    assert_eq!(bands, Err(ProgressiveError::TooLarge));
+    let (_, bands) = decode(8000, 8000, &wide);
+    assert_eq!(bands, Err(ProgressiveError::TooLarge), "over the bytes of a budget of any size");
+    let probed =
+        probe_progressive(&mut Cursor::new(with_frame_size(image("jpeg_progressive.jpg"), 65535, 65535)), &mut || {
+            false
+        });
+    assert!(probed.is_err(), "nor does the probe take such a frame");
+
+    // PNG: the size is refused from the first 24 bytes, the memory from IHDR.
+    let png = |width: u32, height: u32| {
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[16, 6, 0, 0, 0]);
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        png
+    };
+    for (width, height) in [(65535, 65535), (u32::MAX, 1), (1, u32::MAX)] {
+        let rows = PngRows::new(Cursor::new(png(width, height)), &default, &mut || false);
+        assert!(matches!(rows, Err(ConvertError::TooLarge)), "{width}x{height}");
+    }
+    // 65535 RGBA pixels of 16 bits: a scanline of 512 KiB, over 64 KiB.
+    let rows = PngRows::new(Cursor::new(png(65535, 65535)), &in_wide, &mut || false);
+    assert!(matches!(rows, Err(ConvertError::TooLarge)));
+    let rows = PngRows::new(Cursor::new(png(16, 16)[..20].to_vec()), &default, &mut || false);
+    assert!(matches!(rows, Err(ConvertError::Io(_)) | Err(ConvertError::Png(PngError::Incomplete))));
+
+    // BMP: the rows are checked against the budget before they are allocated.
+    let file = gradient(64, 64, true);
+    let tiny = ConvertConfig { budget: MemoryBudget::new(256, 2048, 3072), ..ConvertConfig::default() };
+    let rows = BmpRows::new(reader(file.clone()), &tiny);
+    assert!(matches!(rows, Err(ConvertError::TooLarge)));
+    let mut rows = BmpRows::new(reader(file), &default).unwrap();
+    for _ in 0..64 {
+        rows.next_row(&mut || false).unwrap();
+    }
+    assert!(matches!(rows.next_row(&mut || false), Err(ConvertError::InvalidData)), "no row past the last");
+    let mut huge = bmp(1, 1, 24, &[], &[vec![0; 4]]);
+    huge[18..22].copy_from_slice(&65535i32.to_le_bytes());
+    let converted = convert_bmp(Cursor::new(huge), &mut Vec::new(), &in_wide, &mut || false);
+    assert!(converted.is_err());
 }

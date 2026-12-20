@@ -2,9 +2,11 @@
 //! limit of its own.
 
 /// The memory and the image size a conversion may take. Every decoder estimates what it needs
-/// for an image from its header (its buffers and tables) and adds the pipeline's rows (the
-/// source row, the scaler's sums, the dithering rows); an image over the budget is refused as
-/// [`crate::ConvertError::TooLarge`] before anything large is allocated. Memory never depends on
+/// for an image from its header (its buffers and tables, the source row among them) and adds
+/// the pipeline's rows (the scaler's sums, the output row, the dithering rows); an image over
+/// the budget is refused as [`crate::ConvertError::TooLarge`] before anything large is
+/// allocated, and a buffer within it that cannot be allocated as
+/// [`crate::ConvertError::OutOfMemory`]. Memory never depends on
 /// the image height or the file size, so the size limits are there for the time a conversion
 /// takes, which grows with the area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

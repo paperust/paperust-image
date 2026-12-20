@@ -59,6 +59,11 @@ One `MemoryBudget` in `ConvertConfig::budget` bounds every conversion: `bytes` o
 (the decoder and the pipeline together) and the largest source image (`max_width` x
 `max_height`). Each decoder estimates its memory from the header, adds the pipeline's rows and
 refuses an image over the budget as `ConvertError::TooLarge` before it allocates anything large.
+The budget is an argument of every public decoder entry point (`JpegRows::new`,
+`ProgressiveDecoder::new`, `decode_progressive`, `PngRows::new`, `BmpRows::new`), not only of
+the `convert_*` functions. The large buffers are reserved with `try_reserve_exact`: one that a
+fragmented heap cannot give is `ConvertError::OutOfMemory`, which another attempt may get past.
+A `RowSource` asked for a row past its last answers `ConvertError::InvalidData`.
 Memory never depends on the image height or the file size. `MemoryBudget::DEFAULT` (120 KiB,
 2048 x 3072) takes what the converters took before budgets; the reader gives each board its own
 (see [paperust](https://github.com/paperust/paperust)).

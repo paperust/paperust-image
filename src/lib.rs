@@ -4,9 +4,9 @@
 //! baseline JPEG one row of MCUs at a time ([`JpegRows`], picojpeg), progressive JPEG one band
 //! at a time ([`ProgressiveDecoder`]) and PNG ([`PngRows`], derived from pngle, over
 //! `miniz_oxide`). One [`Pipeline`] takes the rows of any of them through area-average scaling,
-//! the tone curve and Atkinson dithering tuned to the panel to the writer of the 1- and 2-bit
-//! BMPs the reader draws. Besides, the reduction of covers to home-screen thumbnails
-//! (`PackedCoverReducer`). Derived from the C++ firmware's `Bitmap`, `BitmapHelpers`,
+//! the tone curve and dithering (Atkinson tuned to the panel by default; Floyd-Steinberg and
+//! ordered with the `extra-dither` feature) to the writer of the 1- and 2-bit BMPs the reader
+//! draws. Besides, the reduction of covers to home-screen thumbnails (`PackedCoverReducer`). Derived from the C++ firmware's `Bitmap`, `BitmapHelpers`,
 //! `JpegToBmpConverter` and `ImageConverter`; the conversions are compared with snapshots
 //! (`tests/snapshots.rs`).
 
@@ -25,7 +25,7 @@ pub use bmp::{BmpError, BmpReader, BmpRows, MAX_HEIGHT, MAX_WIDTH, row_size, wri
 pub use budget::MemoryBudget;
 pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
-    convert_png, convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
+    convert_png, convert_progressive_jpeg, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
 pub use dither::{
     Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone, adjust_pixel,
