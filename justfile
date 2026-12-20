@@ -16,7 +16,7 @@ test:
 bless:
     PAPERUST_BLESS=1 cargo test --workspace
 
-fuzz_targets := "jpeg png"
+fuzz_targets := "jpeg png bmp pipeline"
 
 # cargo-fuzz wants nightly; RUSTC_BOOTSTRAP lets the stable rustc of the dev shell take its flags.
 # Without a sanitizer: the crate has no unsafe code, the fuzzer looks for panics, hangs and
