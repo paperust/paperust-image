@@ -10,7 +10,7 @@ use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, Dither, Tone};
 #[cfg(feature = "extra-dither")]
 use crate::dither::{FloydSteinbergDitherer, OrderedDitherer};
 use crate::jpeg::{JpegDecoder, JpegError, JpegRows};
-use crate::pipeline::{Pipeline, pipeline_bytes};
+use crate::pipeline::{Pipeline, RowSource, pipeline_bytes};
 use crate::png::{PngError, PngRows};
 use crate::progressive::{self, ProgressiveDecoder, ProgressiveError, progressive_error};
 
@@ -251,6 +251,17 @@ impl RowEncoder {
     }
 }
 
+/// The rows of any decoder through one [`Pipeline`]: the source and the output behind trait
+/// objects, so that the firmware holds one copy of the pipeline whatever the formats and files.
+fn convert_rows(
+    source: &mut dyn RowSource,
+    mut out: &mut dyn Write,
+    config: &ConvertConfig,
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    Pipeline::new(source, config)?.run(&mut out, should_abort)
+}
+
 /// Converts a BMP into a top-down 1- or 2-bit BMP that fits the configured size. The working
 /// memory is a few rows of the input and output widths, within the budget.
 pub fn convert_bmp<R: Read + Seek, W: Write>(
@@ -265,8 +276,8 @@ pub fn convert_bmp<R: Read + Seek, W: Write>(
         Err(BmpError::ImageTooLarge) => return Err(ConvertError::TooLarge),
         reader => reader?,
     };
-    let rows = BmpRows::new(reader, config)?;
-    Pipeline::new(rows, config)?.run(out, should_abort)
+    let mut rows = BmpRows::new(reader, config)?;
+    convert_rows(&mut rows, out, config, should_abort)
 }
 
 /// Whether the first frame marker of a JPEG is progressive or arithmetic-coded, which the
@@ -338,7 +349,7 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
         return Err(ConvertError::Aborted);
     }
     let decoder = JpegDecoder::new(input)?;
-    Pipeline::new(JpegRows::new(decoder, config)?, config)?.run(out, should_abort)
+    convert_rows(&mut JpegRows::new(decoder, config)?, out, config, should_abort)
 }
 
 /// Which JPEG decoder a file needs.
@@ -428,8 +439,8 @@ pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
         return Err(ConvertError::Aborted);
     }
     let info = progressive::probe(&mut input, should_abort).map_err(progressive_error)?;
-    let decoder = ProgressiveDecoder::new(input, &info, config, should_abort)?;
-    Pipeline::new(decoder, config)?.run(out, should_abort)
+    let mut decoder = ProgressiveDecoder::new(input, &info, config, should_abort)?;
+    convert_rows(&mut decoder, out, config, should_abort)
 }
 
 /// Converts a PNG, as `PngToBmpConverter` does with pngle: the decoder ([`PngRows`], derived
@@ -448,8 +459,8 @@ pub fn convert_png<R: Read, W: Write>(
     config: &ConvertConfig,
     should_abort: &mut dyn FnMut() -> bool,
 ) -> Result<(), ConvertError> {
-    let rows = PngRows::new(input, config, should_abort)?;
-    Pipeline::new(rows, config)?.run(out, should_abort)
+    let mut rows = PngRows::new(input, config, should_abort)?;
+    convert_rows(&mut rows, out, config, should_abort)
 }
 
 /// Converts an image of any supported format, recognised by its first bytes, into the BMP the
