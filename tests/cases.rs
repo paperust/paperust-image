@@ -205,7 +205,7 @@ fn gradient(width: i32, height: i32, top_down: bool) -> Vec<u8> {
 
 fn convert(source: &[u8], max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, ConvertError> {
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
+    let config = ConvertConfig::new(max_width, max_height, one_bit);
     convert_bmp(Cursor::new(source), &mut out, &config, &mut || false)?;
     Ok(out)
 }
@@ -417,8 +417,7 @@ fn a_progressive_image_reduced_to_one_pixel_keeps_its_gray() {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/progressive-fixtures/gray-maximum.jpg"))
             .unwrap();
     for one_bit in [false, true] {
-        let config =
-            ConvertConfig { max_width: 1, max_height: 1, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
+        let config = ConvertConfig::new(1, 1, one_bit);
         let mut out = Vec::new();
         paperust_image::convert_image(Cursor::new(&gray), &mut out, &config, &mut || false).unwrap();
         assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 1, "one pixel wide");

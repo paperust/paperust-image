@@ -136,7 +136,7 @@ const CONVERSIONS: [(&str, &str, i32, i32, bool); 90] = [
 fn convert(input: &str, max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, String> {
     let source = std::fs::read(testdata(&format!("images/{input}"))).unwrap();
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
+    let config = ConvertConfig::new(max_width, max_height, one_bit);
     convert_image(Cursor::new(source), &mut out, &config, &mut || false).map_err(|error| format!("{error:?}"))?;
     Ok(out)
 }
