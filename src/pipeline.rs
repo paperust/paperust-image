@@ -63,8 +63,11 @@ impl<S: RowSource> Pipeline<S> {
     pub fn new(source: S, config: &ConvertConfig) -> Result<Self, ConvertError> {
         let SourceInfo { width, height } = source.info();
         let size = |value: u32| i32::try_from(value).map_err(|_| ConvertError::TooLarge);
-        let scaler = RowScaler::new(size(width)?, size(height)?, config.max_width, config.max_height)
+        let mut scaler = RowScaler::new(size(width)?, size(height)?, config.max_width, config.max_height)
             .ok_or(ConvertError::TooLarge)?;
+        if config.linear_light {
+            scaler = scaler.in_linear_light();
+        }
         Ok(Self { source, scaler, config: *config })
     }
 
@@ -91,7 +94,9 @@ impl<S: RowSource> Pipeline<S> {
     fn write<W: Write>(&mut self, out: &mut W, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
         let SourceInfo { width, height } = self.source.info();
         let (out_width, out_height) = self.out_size();
-        let mut encoder = RowEncoder::new(out, out_width, out_height, self.config.one_bit)?;
+        let config = &self.config;
+        let mut encoder =
+            RowEncoder::with_options(out, out_width, out_height, config.one_bit, config.dither, config.tone)?;
         let mut row = vec![0u8; width as usize];
         let mut written = 0usize;
         let mut failure = None;
@@ -134,8 +139,10 @@ pub(crate) fn pipeline_bytes(width: u32, height: u32, config: &ConvertConfig) ->
     let (out_width, _) = fit_size(size(width), size(height), max_width, max_height);
     let out_width = usize::try_from(out_width).unwrap_or(usize::MAX);
     let scaling = max_width > 0 && max_height > 0 && (size(width) > max_width || size(height) > max_height);
-    let scaler = if scaling { out_width.saturating_mul(9) } else { 0 };
+    let scaler = if scaling { out_width.saturating_mul(13) } else { 0 };
     let bpp = if config.one_bit { 1 } else { 2 };
+    // Atkinson keeps three rows of error; Floyd-Steinberg two and a toned row and its levels.
     let dither = out_width.saturating_add(4).saturating_mul(3 * 2);
-    (width as usize).saturating_add(scaler).saturating_add(row_size(out_width, bpp)).saturating_add(dither)
+    let linear = if config.linear_light { 2 * 256 } else { 0 };
+    (width as usize).saturating_add(scaler).saturating_add(row_size(out_width, bpp)).saturating_add(dither) + linear
 }

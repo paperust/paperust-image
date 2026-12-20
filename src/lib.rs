@@ -27,7 +27,10 @@ pub use convert::{
     ConvertConfig, ConvertError, ImageFormat, JpegKind, RowEncoder, convert_bmp, convert_image, convert_jpeg,
     convert_png, convert_progressive_jpeg, decode_jpeg_rows, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
-pub use dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel, luminance, quantize_1bit, quantize_simple};
+pub use dither::{
+    Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone, adjust_pixel,
+    luminance, quantize_1bit, quantize_simple,
+};
 pub use jpeg::{ImageInfo, JpegDecoder, JpegError, JpegRows, ScanType};
 pub use pipeline::{Pipeline, RowSource, SourceInfo};
 pub use png::{PngError, PngRows};

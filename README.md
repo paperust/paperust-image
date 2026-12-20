@@ -34,11 +34,20 @@ and [paperust-ui](https://github.com/paperust/paperust/tree/main/crates/paperust
 - BMP (`BmpReader`, `convert_bmp`): uncompressed 1, 2 and 8 bits with a palette, 24 and 32 bits,
   bottom-up or top-down, read row by row; `write_header` and `RowEncoder` write the top-down 1-
   and 2-bit BMPs of the converters.
-- The tone curve (`adjust_pixel`), gray conversion (`luminance`, BT.601 luma in fixed point:
-  `(77 * r + 150 * g + 29 * b) >> 8`, white stays 255), quantization
-  and Atkinson error-diffusion dithering (`AtkinsonDitherer`, `Atkinson1BitDitherer`) tuned to
-  the panel.
-- Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`).
+- Gray conversion (`luminance`, BT.601 luma in fixed point: `(77 * r + 150 * g + 29 * b) >> 8`,
+  white stays 255) and quantization (`quantize_simple`, `quantize_1bit`).
+- Tone and dithering options in `ConvertConfig`, with the panel's tuning as the default:
+  `tone: Tone { contrast, gamma }` (in percent; `Tone::DEFAULT` is contrast 135 and no gamma,
+  `adjust_pixel`), applied through a table of 256 entries; `dither: Dither::Atkinson` (the
+  default: `AtkinsonDitherer`, `Atkinson1BitDitherer`, which drop a quarter of the error and so
+  crush the shadows), `Dither::FloydSteinberg` (serpentine, all of the error kept:
+  `FloydSteinbergDitherer`) or `Dither::Ordered` (an 8 x 8 Bayer matrix: `OrderedDitherer`).
+  Every ditherer maps to the same four panel levels (black, two grays, white, at the thresholds
+  of the Atkinson ditherer) or to black and white. The defaults stay until the other options
+  are judged on the panel; the snapshots are the default's.
+- Area-average scaling of rows as they stream in (`RowScaler`, `fit_size`), on the gray values
+  by default or in linear light (`ConvertConfig::linear_light`, `RowScaler::in_linear_light`:
+  sRGB's curve), where fine black-and-white detail keeps the gray it has from afar.
 - Cover thumbnails: `reduce_packed_cover` reduces a 1-bit cover to fit
   `THUMBNAIL_MAX_WIDTH` x `THUMBNAIL_MAX_HEIGHT` (320 x 440), one output row at a time.
 - One dependency: `miniz_oxide` inflates the PNG data, as it inflates the zip archives of
