@@ -65,6 +65,11 @@ The budget is an argument of every public decoder entry point (`JpegRows::new`,
 `ProgressiveDecoder::new`, `decode_progressive`, `PngRows::new`, `BmpRows::new`), not only of
 the `convert_*` functions. The large buffers are reserved with `try_reserve_exact`: one that a
 fragmented heap cannot give is `ConvertError::OutOfMemory`, which another attempt may get past.
+The 10 KiB of progressive JPEG tables are the exception: stable Rust has no fallible `Box`
+allocation without `unsafe`. The progressive decoder jumps between the scans of the file through
+a 512-byte window and skips the seek when the next window follows the last; give it the file
+unbuffered or behind a buffer of 512 bytes: a 2 MB cover is read 2.1 times over then, and 6.7
+times over behind the 8 KiB of a default `BufReader`, which is refilled at every jump.
 A `RowSource` asked for a row past its last answers `ConvertError::InvalidData`.
 Memory never depends on the image height or the file size. `MemoryBudget::DEFAULT` (120 KiB,
 2048 x 3072) takes what the converters took before budgets; the reader gives each board its own
