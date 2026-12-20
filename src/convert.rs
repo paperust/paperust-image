@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, BmpRows, row_size, write_header};
 use crate::budget::MemoryBudget;
-use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel};
+use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone};
 use crate::jpeg::{JpegDecoder, JpegError, JpegRows, decode_mcu_row, jpeg_decoder_bytes};
 use crate::pipeline::{Pipeline, RowSource, pipeline_bytes};
 use crate::png::{PngError, PngRows};
@@ -46,13 +46,29 @@ pub struct ConvertConfig {
     pub progressive_jpeg: bool,
     /// What the conversion may take; a larger image is [`ConvertError::TooLarge`].
     pub budget: MemoryBudget,
+    /// How gray becomes the output levels; Atkinson by default.
+    pub dither: Dither,
+    /// The tone curve before dithering; contrast 1.35 by default ([`Tone::DEFAULT`]).
+    pub tone: Tone,
+    /// Average the pixels of a reduction in linear light instead of on their gray values: fine
+    /// detail keeps the brightness it has from afar instead of turning darker. Off by default.
+    pub linear_light: bool,
 }
 
 impl ConvertConfig {
     /// A conversion to fit `max_width` x `max_height` (0: the size of the image), with
-    /// progressive JPEG and [`MemoryBudget::DEFAULT`].
+    /// progressive JPEG, [`MemoryBudget::DEFAULT`] and the panel's tone and dithering.
     pub const fn new(max_width: i32, max_height: i32, one_bit: bool) -> Self {
-        Self { max_width, max_height, one_bit, progressive_jpeg: true, budget: MemoryBudget::DEFAULT }
+        Self {
+            max_width,
+            max_height,
+            one_bit,
+            progressive_jpeg: true,
+            budget: MemoryBudget::DEFAULT,
+            dither: Dither::Atkinson,
+            tone: Tone::DEFAULT,
+            linear_light: false,
+        }
     }
 
     /// Whether an image of `width` x `height` whose decoder takes `decoder_bytes` fits the
@@ -112,47 +128,105 @@ impl From<io::Error> for ConvertError {
     }
 }
 
-/// Writes rows of gray as 1- or 2-bit rows of a BMP, dithering them on the way.
+/// Writes rows of gray as 1- or 2-bit rows of a BMP, toned and dithered on the way.
 pub struct RowEncoder {
     one_bit: bool,
     width: usize,
     row: Vec<u8>,
-    one_bit_ditherer: Atkinson1BitDitherer,
-    ditherer: AtkinsonDitherer,
+    tone: [u8; 256],
+    ditherer: Ditherer,
+    /// The toned row and its levels, for the ditherers that take a whole row.
+    toned: Vec<u8>,
+    levels: Vec<u8>,
+}
+
+/// The ditherer of a [`RowEncoder`]: Atkinson takes a pixel at a time, as it always has; the
+/// others a row.
+enum Ditherer {
+    AtkinsonOneBit(Atkinson1BitDitherer),
+    Atkinson(AtkinsonDitherer),
+    FloydSteinberg(FloydSteinbergDitherer),
+    Ordered(OrderedDitherer),
 }
 
 impl RowEncoder {
-    /// Writes the BMP header and prepares for `height` rows of `width` pixels.
+    /// Writes the BMP header and prepares for `height` rows of `width` pixels, with the panel's
+    /// tone curve and Atkinson dithering.
     pub fn new(out: &mut impl Write, width: usize, height: usize, one_bit: bool) -> io::Result<Self> {
+        Self::with_options(out, width, height, one_bit, Dither::Atkinson, Tone::DEFAULT)
+    }
+
+    /// [`Self::new`] with the given dithering and tone curve.
+    pub fn with_options(
+        out: &mut impl Write,
+        width: usize,
+        height: usize,
+        one_bit: bool,
+        dither: Dither,
+        tone: Tone,
+    ) -> io::Result<Self> {
         let bpp: u16 = if one_bit { 1 } else { 2 };
         let size = |value: usize| i32::try_from(value).unwrap_or(i32::MAX);
         write_header(out, size(width), size(height), bpp)?;
+        let ditherer = match dither {
+            Dither::Atkinson if one_bit => Ditherer::AtkinsonOneBit(Atkinson1BitDitherer::new(width)),
+            Dither::Atkinson => Ditherer::Atkinson(AtkinsonDitherer::new(width)),
+            Dither::FloydSteinberg => Ditherer::FloydSteinberg(FloydSteinbergDitherer::new(width, one_bit)),
+            Dither::Ordered => Ditherer::Ordered(OrderedDitherer::new(one_bit)),
+        };
+        let row_buffers = if dither == Dither::Atkinson { 0 } else { width };
         Ok(Self {
             one_bit,
             width,
             row: vec![0; row_size(width, usize::from(bpp))],
-            // Only one of the two is used; each holds three rows of the output width.
-            one_bit_ditherer: Atkinson1BitDitherer::new(if one_bit { width } else { 0 }),
-            ditherer: AtkinsonDitherer::new(if one_bit { 0 } else { width }),
+            tone: tone.table(),
+            ditherer,
+            toned: vec![0; row_buffers],
+            levels: vec![0; row_buffers],
         })
     }
 
     /// Encodes and writes one row of raw gray, `width` bytes.
     pub fn write_row(&mut self, out: &mut impl Write, gray: &[u8]) -> io::Result<()> {
         self.row.fill(0);
-        for (x, &value) in gray.iter().enumerate().take(self.width) {
-            if self.one_bit {
-                let bit = self.one_bit_ditherer.process_pixel(i32::from(value), x);
-                self.row[x >> 3] |= bit << (7 - (x & 7));
+        let gray = &gray[..self.width.min(gray.len())];
+        let one_bit = self.one_bit;
+        let row = &mut self.row;
+        let mut put = |x: usize, level: u8| {
+            if one_bit {
+                row[x >> 3] |= level << (7 - (x & 7));
             } else {
-                let level = self.ditherer.process_pixel(adjust_pixel(i32::from(value)), x);
-                self.row[x * 2 / 8] |= level << (6 - (x * 2) % 8);
+                row[x * 2 / 8] |= level << (6 - (x * 2) % 8);
             }
-        }
-        if self.one_bit {
-            self.one_bit_ditherer.next_row();
-        } else {
-            self.ditherer.next_row();
+        };
+        match &mut self.ditherer {
+            Ditherer::AtkinsonOneBit(ditherer) => {
+                for (x, &value) in gray.iter().enumerate() {
+                    put(x, ditherer.process_pixel_without_adjustment(i32::from(self.tone[usize::from(value)]), x));
+                }
+                ditherer.next_row();
+            }
+            Ditherer::Atkinson(ditherer) => {
+                for (x, &value) in gray.iter().enumerate() {
+                    put(x, ditherer.process_pixel(i32::from(self.tone[usize::from(value)]), x));
+                }
+                ditherer.next_row();
+            }
+            Ditherer::FloydSteinberg(_) | Ditherer::Ordered(_) => {
+                let toned = &mut self.toned[..gray.len()];
+                for (toned, &value) in toned.iter_mut().zip(gray) {
+                    *toned = self.tone[usize::from(value)];
+                }
+                let levels = &mut self.levels[..gray.len()];
+                match &mut self.ditherer {
+                    Ditherer::FloydSteinberg(ditherer) => ditherer.process_row(toned, levels),
+                    Ditherer::Ordered(ditherer) => ditherer.process_row(toned, levels),
+                    _ => {}
+                }
+                for (x, &level) in levels.iter().enumerate() {
+                    put(x, level);
+                }
+            }
         }
         out.write_all(&self.row)
     }

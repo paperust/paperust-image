@@ -140,3 +140,183 @@ impl Atkinson1BitDitherer {
         self.rows.reset();
     }
 }
+
+/// The error diffusion or threshold that turns gray into the levels of the output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Dither {
+    /// Atkinson error diffusion ([`AtkinsonDitherer`], [`Atkinson1BitDitherer`]): crisp, but a
+    /// quarter of the error is dropped, which lightens highlights and darkens shadows. The
+    /// default, tuned to the panel.
+    #[default]
+    Atkinson,
+    /// Floyd-Steinberg error diffusion on a serpentine path ([`FloydSteinbergDitherer`]): all of
+    /// the error is kept, so the shadows and highlights keep their gray, at the price of more
+    /// noise.
+    FloydSteinberg,
+    /// An 8 x 8 Bayer threshold matrix ([`OrderedDitherer`]): no error carried from pixel to
+    /// pixel, a regular pattern that stays still between neighbouring pictures.
+    Ordered,
+}
+
+/// The tone curve applied to every pixel before it is dithered, as a table of 256 entries:
+/// gamma, then contrast around the middle gray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Tone {
+    /// Contrast in percent around gray 128; 135 is the panel's tuning ([`adjust_pixel`]).
+    pub contrast: u16,
+    /// Gamma in percent: the gray `v` becomes `255 * (v / 255) ^ (100 / gamma)`, so above 100
+    /// lightens the middle tones, below 100 darkens them; 100 leaves them.
+    pub gamma: u16,
+}
+
+impl Tone {
+    /// [`adjust_pixel`]: contrast 1.35, no gamma.
+    pub const DEFAULT: Self = Self { contrast: CONTRAST_PERCENT as u16, gamma: 100 };
+
+    /// The curve as a table: the toned gray of every gray.
+    pub fn table(&self) -> [u8; 256] {
+        let mut table = [0u8; 256];
+        let exponent = 100.0 / f32::from(self.gamma.max(1));
+        for (gray, entry) in table.iter_mut().enumerate() {
+            let gray = gray as i32;
+            let curved =
+                if self.gamma == 100 { gray } else { (255.0 * (gray as f32 / 255.0).powf(exponent)).round() as i32 };
+            // Clamped to 0..=255 just above.
+            *entry = ((curved - 128) * i32::from(self.contrast) / 100 + 128).clamp(0, 255) as u8;
+        }
+        table
+    }
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// The output levels, with the gray each one shows: black and white, or the four levels of the
+/// panel at the thresholds of [`AtkinsonDitherer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Levels {
+    OneBit,
+    Panel,
+}
+
+/// The gray of each level of the panel (see [`AtkinsonDitherer::process_pixel`]).
+const PANEL_VALUES: [i32; 4] = [15, 30, 80, 210];
+
+impl Levels {
+    /// The nearest level of a gray and the gray it shows.
+    fn quantize(self, gray: i32) -> (u8, i32) {
+        match self {
+            Levels::OneBit if gray >= 128 => (1, 255),
+            Levels::OneBit => (0, 0),
+            Levels::Panel => {
+                let level = match gray {
+                    ..30 => 0,
+                    30..50 => 1,
+                    50..140 => 2,
+                    _ => 3,
+                };
+                (level as u8, PANEL_VALUES[level])
+            }
+        }
+    }
+}
+
+/// Floyd-Steinberg error diffusion on a serpentine path, to black and white or to the four
+/// levels of the panel: the error spreads 7/16 ahead, 3/16, 5/16 and 1/16 to the row below,
+/// and each row runs the other way from the one before.
+///
+/// ```text
+///          X   7/16
+///  3/16  5/16  1/16
+/// ```
+pub struct FloydSteinbergDitherer {
+    levels: Levels,
+    /// The error of the current row and of the next, with a guard cell on each side.
+    rows: [Vec<i16>; 2],
+    left_to_right: bool,
+}
+
+impl FloydSteinbergDitherer {
+    pub fn new(width: usize, one_bit: bool) -> Self {
+        Self {
+            levels: if one_bit { Levels::OneBit } else { Levels::Panel },
+            rows: [vec![0; width + 2], vec![0; width + 2]],
+            left_to_right: true,
+        }
+    }
+
+    /// The levels of a row of toned gray, into `levels` (one per pixel).
+    pub fn process_row(&mut self, gray: &[u8], levels: &mut [u8]) {
+        let width = gray.len().min(levels.len()).min(self.rows[0].len() - 2);
+        let [current, next] = &mut self.rows;
+        for i in 0..width {
+            let x = if self.left_to_right { i } else { width - 1 - i };
+            let cell = x + 1;
+            let adjusted = (i32::from(gray[x]) + i32::from(current[cell])).clamp(0, 255);
+            let (level, value) = self.levels.quantize(adjusted);
+            levels[x] = level;
+            let error = adjusted - value;
+            let (ahead, behind) = if self.left_to_right { (cell + 1, cell - 1) } else { (cell - 1, cell + 1) };
+            // At most 255 * 7 / 16 in size: the cells hold the sum of a few such shares.
+            current[ahead] = current[ahead].saturating_add((error * 7 / 16) as i16);
+            next[behind] = next[behind].saturating_add((error * 3 / 16) as i16);
+            next[cell] = next[cell].saturating_add((error * 5 / 16) as i16);
+            next[ahead] = next[ahead].saturating_add((error / 16) as i16);
+        }
+        self.rows.swap(0, 1);
+        self.rows[1].fill(0);
+        self.left_to_right = !self.left_to_right;
+    }
+}
+
+/// The 8 x 8 Bayer matrix: thresholds 0 to 63 spread as evenly as possible.
+#[rustfmt::skip]
+const BAYER: [[u8; 8]; 8] = [
+    [ 0, 32,  8, 40,  2, 34, 10, 42],
+    [48, 16, 56, 24, 50, 18, 58, 26],
+    [12, 44,  4, 36, 14, 46,  6, 38],
+    [60, 28, 52, 20, 62, 30, 54, 22],
+    [ 3, 35, 11, 43,  1, 33,  9, 41],
+    [51, 19, 59, 27, 49, 17, 57, 25],
+    [15, 47,  7, 39, 13, 45,  5, 37],
+    [63, 31, 55, 23, 61, 29, 53, 21],
+];
+
+/// Ordered dithering with the 8 x 8 Bayer matrix: each gray falls between two levels and takes
+/// the upper one where the matrix is below its place between them. No memory but the row index.
+pub struct OrderedDitherer {
+    levels: Levels,
+    y: usize,
+}
+
+impl OrderedDitherer {
+    pub fn new(one_bit: bool) -> Self {
+        Self { levels: if one_bit { Levels::OneBit } else { Levels::Panel }, y: 0 }
+    }
+
+    /// The levels of a row of toned gray, into `levels` (one per pixel).
+    pub fn process_row(&mut self, gray: &[u8], levels: &mut [u8]) {
+        let matrix = &BAYER[self.y % 8];
+        let values: &[i32] = match self.levels {
+            Levels::OneBit => &[0, 255],
+            Levels::Panel => &PANEL_VALUES,
+        };
+        for (x, (&gray, level)) in gray.iter().zip(levels.iter_mut()).enumerate() {
+            let gray = i32::from(gray);
+            // The level below the gray (the first one if it is darker than all).
+            let below = values.iter().rposition(|&value| value <= gray).unwrap_or(0);
+            *level = if below + 1 >= values.len() {
+                below as u8
+            } else {
+                let (low, high) = (values[below].min(gray), values[below + 1]);
+                // Where the gray lies between the two, in 64ths.
+                let place = (gray - low) * 64 / (high - low).max(1);
+                (below + usize::from(place > i32::from(matrix[x % 8]))) as u8
+            };
+        }
+        self.y += 1;
+    }
+}

@@ -24,9 +24,34 @@ pub struct RowScaler {
     next_out_start: u32,
     source_y: u32,
     out_y: u32,
-    sums: Vec<u32>,
+    sums: Vec<u64>,
     counts: Vec<u32>,
     mean: Vec<u8>,
+    /// Gray to linear light, when the average is taken in linear light.
+    linear: Option<Box<[u16; 256]>>,
+}
+
+/// The linear light of every gray, on 0 to 65535: sRGB's curve.
+fn linear_table() -> Box<[u16; 256]> {
+    let mut table = Box::new([0u16; 256]);
+    for (gray, entry) in table.iter_mut().enumerate() {
+        let v = gray as f32 / 255.0;
+        let linear = if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        *entry = (linear * 65535.0).round() as u16;
+    }
+    table
+}
+
+/// The gray whose linear light is nearest to `light`.
+fn gray_of(table: &[u16; 256], light: u64) -> u8 {
+    let above = table.partition_point(|&entry| u64::from(entry) < light);
+    match above {
+        0 => 0,
+        256.. => 255,
+        // The nearer of the grays below and above.
+        _ if light - u64::from(table[above - 1]) < u64::from(table[above]) - light => (above - 1) as u8,
+        _ => above as u8,
+    }
 }
 
 impl RowScaler {
@@ -54,7 +79,16 @@ impl RowScaler {
             sums: vec![0; buffer],
             counts: vec![0; buffer],
             mean: vec![0; buffer],
+            linear: None,
         })
+    }
+
+    /// Averages in linear light: each source gray is taken by its light (sRGB's curve) and the
+    /// mean light turned back into gray, so that fine black-and-white detail keeps the gray it
+    /// has from afar instead of turning darker.
+    pub fn in_linear_light(mut self) -> Self {
+        self.linear = Some(linear_table());
+        self
     }
 
     pub fn out_width(&self) -> usize {
@@ -87,14 +121,18 @@ impl RowScaler {
         for out_x in 0..self.out_width {
             let start = ((out_x as u32).wrapping_mul(self.scale_x) >> 16) as usize;
             let end = ((out_x as u32 + 1).wrapping_mul(self.scale_x) >> 16) as usize;
-            let (mut sum, mut count) = (0u32, 0u32);
+            let light = |pixel: u8| match &self.linear {
+                Some(table) => u64::from(table[usize::from(pixel)]),
+                None => u64::from(pixel),
+            };
+            let (mut sum, mut count) = (0u64, 0u32);
             for &pixel in row.iter().take(end.min(self.source_width)).skip(start) {
-                sum += u32::from(pixel);
+                sum += light(pixel);
                 count += 1;
             }
             // An output pixel narrower than a source pixel takes the one it starts in.
             if count == 0 && start < self.source_width {
-                sum = u32::from(row.get(start).copied().unwrap_or(0));
+                sum = light(row.get(start).copied().unwrap_or(0));
                 count = 1;
             }
             self.sums[out_x] = self.sums[out_x].wrapping_add(sum);
@@ -106,7 +144,12 @@ impl RowScaler {
         // Every output row whose span ends within the rows read so far is complete.
         while source_end >= self.next_out_start && self.out_y < self.out_height {
             for (mean, (sum, count)) in self.mean.iter_mut().zip(self.sums.iter().zip(&self.counts)) {
-                *mean = if *count > 0 { (sum / count) as u8 } else { 0 };
+                let average = if *count > 0 { sum / u64::from(*count) } else { 0 };
+                *mean = match &self.linear {
+                    Some(table) => gray_of(table, average),
+                    // The mean of gray values is a gray value.
+                    None => average as u8,
+                };
             }
             if !emit(&self.mean) {
                 return false;

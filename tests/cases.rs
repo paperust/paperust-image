@@ -617,3 +617,102 @@ fn miniz_zlib(data: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
     out
 }
+
+/// The default tone curve is the panel's (`adjust_pixel`); gamma lightens or darkens the middle
+/// and leaves black and white.
+#[test]
+fn tone_curves() {
+    let table = paperust_image::Tone::DEFAULT.table();
+    for gray in 0..=255 {
+        assert_eq!(i32::from(table[gray]), adjust_pixel(gray as i32), "gray {gray}");
+    }
+    let flat = paperust_image::Tone { contrast: 100, gamma: 100 }.table();
+    assert!(flat.iter().enumerate().all(|(gray, &toned)| usize::from(toned) == gray), "identity");
+    let light = paperust_image::Tone { contrast: 100, gamma: 150 }.table();
+    let dark = paperust_image::Tone { contrast: 100, gamma: 70 }.table();
+    assert!(light[128] > 128 && dark[128] < 128);
+    assert_eq!((light[0], light[255], dark[0], dark[255]), (0, 255, 0, 255));
+}
+
+/// The ditherers keep the gray of a flat field: the mean of the levels shown is near the gray
+/// (Floyd-Steinberg and ordered closer than Atkinson, which drops a quarter of the error).
+#[test]
+fn dithering_keeps_the_gray_of_a_flat_field() {
+    use paperust_image::{Dither, FloydSteinbergDitherer, OrderedDitherer};
+    let (width, height) = (64, 64);
+    for one_bit in [true, false] {
+        let shown = |level: u8| {
+            if one_bit { [0.0, 255.0][usize::from(level)] } else { [15.0, 30.0, 80.0, 210.0][usize::from(level)] }
+        };
+        for gray in [20u8, 60, 100, 160, 200] {
+            for dither in [Dither::FloydSteinberg, Dither::Ordered] {
+                let mut fs = FloydSteinbergDitherer::new(width, one_bit);
+                let mut ordered = OrderedDitherer::new(one_bit);
+                let (row, mut levels) = (vec![gray; width], vec![0u8; width]);
+                let mut total = 0.0;
+                for _ in 0..height {
+                    match dither {
+                        Dither::FloydSteinberg => fs.process_row(&row, &mut levels),
+                        _ => ordered.process_row(&row, &mut levels),
+                    }
+                    total += levels.iter().map(|&level| shown(level)).sum::<f64>();
+                }
+                let mean = total / (width * height) as f64;
+                // Below the darkest level or above the brightest the field is flat.
+                let (low, high) = if one_bit { (0.0, 255.0) } else { (15.0, 210.0) };
+                let expected = f64::from(gray).clamp(low, high);
+                assert!((mean - expected).abs() < 6.0, "{dither:?} one_bit {one_bit} gray {gray}: mean {mean:.1}");
+            }
+        }
+    }
+}
+
+/// Every dithering and tone gives a complete BMP of the same size; only Atkinson with the
+/// panel's tone gives the bytes of the default.
+#[test]
+fn conversion_options() {
+    use paperust_image::{Dither, Tone};
+    let source = image("png_rgb.png");
+    let convert = |config: ConvertConfig| {
+        let mut out = Vec::new();
+        paperust_image::convert_image(Cursor::new(&source), &mut out, &config, &mut || false).unwrap();
+        out
+    };
+    for one_bit in [true, false] {
+        let base = ConvertConfig::new(60, 40, one_bit);
+        let default = convert(base);
+        assert_eq!(convert(ConvertConfig { dither: Dither::Atkinson, tone: Tone::DEFAULT, ..base }), default);
+        for config in [
+            ConvertConfig { dither: Dither::FloydSteinberg, ..base },
+            ConvertConfig { dither: Dither::Ordered, ..base },
+            ConvertConfig { linear_light: true, ..base },
+            ConvertConfig { tone: Tone { contrast: 110, gamma: 120 }, ..base },
+        ] {
+            let out = convert(config);
+            assert_eq!(out.len(), default.len(), "{config:?}");
+            assert_ne!(out, default, "{config:?}");
+        }
+    }
+}
+
+/// A black-and-white checkerboard reduced by half is gray: 127 when gray values are averaged,
+/// the gray of half the light (188) in linear light.
+#[test]
+fn linear_light_averaging() {
+    let mut scaler = paperust_image::RowScaler::new(4, 2, 2, 1).unwrap();
+    let mut linear = paperust_image::RowScaler::new(4, 2, 2, 1).unwrap().in_linear_light();
+    let rows = [[0u8, 255, 0, 255], [255, 0, 255, 0]];
+    let (mut gamma_mean, mut linear_mean) = (Vec::new(), Vec::new());
+    for row in rows {
+        scaler.accumulate(&row, &mut |mean| {
+            gamma_mean = mean.to_vec();
+            true
+        });
+        linear.accumulate(&row, &mut |mean| {
+            linear_mean = mean.to_vec();
+            true
+        });
+    }
+    assert_eq!(gamma_mean, [127, 127]);
+    assert_eq!(linear_mean, [188, 188]);
+}
