@@ -28,9 +28,10 @@ pub use convert::{
     convert_png, convert_progressive_jpeg, detect_format, is_progressive_or_arithmetic, select_jpeg,
 };
 pub use dither::{
-    Atkinson1BitDitherer, AtkinsonDitherer, Dither, FloydSteinbergDitherer, OrderedDitherer, Tone, adjust_pixel,
-    luminance, quantize_1bit, quantize_simple,
+    Atkinson1BitDitherer, AtkinsonDitherer, Dither, Tone, adjust_pixel, luminance, quantize_1bit, quantize_simple,
 };
+#[cfg(feature = "extra-dither")]
+pub use dither::{FloydSteinbergDitherer, OrderedDitherer};
 pub use jpeg::{ImageInfo, JpegDecoder, JpegError, JpegRows, ScanType};
 pub use pipeline::{Pipeline, RowSource, SourceInfo};
 pub use png::{PngError, PngRows};

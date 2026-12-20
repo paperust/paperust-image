@@ -28,6 +28,7 @@ pub struct RowScaler {
     counts: Vec<u32>,
     mean: Vec<u8>,
     /// Gray to linear light, when the average is taken in linear light.
+    #[cfg(feature = "extra-dither")]
     linear: Option<Box<[u16; 256]>>,
 }
 
@@ -72,6 +73,7 @@ impl Sums {
 }
 
 /// The linear light of every gray, on 0 to 65535: sRGB's curve.
+#[cfg(feature = "extra-dither")]
 fn linear_table() -> Box<[u16; 256]> {
     let mut table = Box::new([0u16; 256]);
     for (gray, entry) in table.iter_mut().enumerate() {
@@ -83,6 +85,7 @@ fn linear_table() -> Box<[u16; 256]> {
 }
 
 /// The gray whose linear light is nearest to `light`.
+#[cfg(feature = "extra-dither")]
 fn gray_of(table: &[u16; 256], light: u64) -> u8 {
     let above = table.partition_point(|&entry| u64::from(entry) < light);
     match above {
@@ -119,6 +122,7 @@ impl RowScaler {
             sums: Sums::new(buffer, Self::most_per_pixel(scale_x, scale_y), 255),
             counts: vec![0; buffer],
             mean: vec![0; buffer],
+            #[cfg(feature = "extra-dither")]
             linear: None,
         })
     }
@@ -126,6 +130,7 @@ impl RowScaler {
     /// Averages in linear light: each source gray is taken by its light (sRGB's curve) and the
     /// mean light turned back into gray, so that fine black-and-white detail keeps the gray it
     /// has from afar instead of turning darker.
+    #[cfg(feature = "extra-dither")]
     pub fn in_linear_light(mut self) -> Self {
         self.linear = Some(linear_table());
         let most = Self::most_per_pixel(self.scale_x, self.scale_y);
@@ -138,6 +143,25 @@ impl RowScaler {
     fn most_per_pixel(scale_x: u32, scale_y: u32) -> u64 {
         let span = |scale: u32| u64::from(scale >> 16) + 2;
         span(scale_x) * span(scale_y)
+    }
+
+    /// What a source gray adds to a sum: its light, or the gray itself.
+    fn light(&self, pixel: u8) -> u64 {
+        #[cfg(feature = "extra-dither")]
+        if let Some(table) = &self.linear {
+            return u64::from(table[usize::from(pixel)]);
+        }
+        u64::from(pixel)
+    }
+
+    /// The gray of an average of [`Self::light`].
+    fn gray(&self, average: u64) -> u8 {
+        #[cfg(feature = "extra-dither")]
+        if let Some(table) = &self.linear {
+            return gray_of(table, average);
+        }
+        // The mean of gray values is a gray value.
+        average as u8
     }
 
     pub fn out_width(&self) -> usize {
@@ -170,10 +194,7 @@ impl RowScaler {
         for out_x in 0..self.out_width {
             let start = ((out_x as u32).wrapping_mul(self.scale_x) >> 16) as usize;
             let end = ((out_x as u32 + 1).wrapping_mul(self.scale_x) >> 16) as usize;
-            let light = |pixel: u8| match &self.linear {
-                Some(table) => u64::from(table[usize::from(pixel)]),
-                None => u64::from(pixel),
-            };
+            let light = |pixel: u8| self.light(pixel);
             let (mut sum, mut count) = (0u64, 0u32);
             for &pixel in row.iter().take(end.min(self.source_width)).skip(start) {
                 sum += light(pixel);
@@ -192,14 +213,12 @@ impl RowScaler {
         let source_end = self.source_y << 16;
         // Every output row whose span ends within the rows read so far is complete.
         while source_end >= self.next_out_start && self.out_y < self.out_height {
-            for (out_x, (mean, count)) in self.mean.iter_mut().zip(&self.counts).enumerate() {
+            let mut means = std::mem::take(&mut self.mean);
+            for (out_x, (mean, count)) in means.iter_mut().zip(&self.counts).enumerate() {
                 let average = if *count > 0 { self.sums.get(out_x) / u64::from(*count) } else { 0 };
-                *mean = match &self.linear {
-                    Some(table) => gray_of(table, average),
-                    // The mean of gray values is a gray value.
-                    None => average as u8,
-                };
+                *mean = self.gray(average);
             }
+            self.mean = means;
             if !emit(&self.mean) {
                 return false;
             }

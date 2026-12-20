@@ -8,6 +8,9 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
+    # Without `extra-dither`, as the firmware builds it.
+    cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+    cargo test --workspace --no-default-features
 
 test:
     cargo test --workspace
