@@ -205,7 +205,7 @@ fn gradient(width: i32, height: i32, top_down: bool) -> Vec<u8> {
 
 fn convert(source: &[u8], max_width: i32, max_height: i32, one_bit: bool) -> Result<Vec<u8>, ConvertError> {
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
+    let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
     convert_bmp(Cursor::new(source), &mut out, &config, &mut || false)?;
     Ok(out)
 }
@@ -245,7 +245,13 @@ fn conversion_gives_canonical_bmps() {
 fn conversion_stops_on_request_and_on_damage() {
     let source = gradient(32, 16, true);
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true, progressive_jpeg: true };
+    let config = ConvertConfig {
+        max_width: 0,
+        max_height: 0,
+        one_bit: true,
+        progressive_jpeg: true,
+        ..ConvertConfig::default()
+    };
     assert!(matches!(convert_bmp(Cursor::new(&source), &mut out, &config, &mut || true), Err(ConvertError::Aborted)));
     let truncated = &source[..source.len() - 10];
     assert!(matches!(convert(truncated, 0, 0, true), Err(ConvertError::Bmp(BmpError::ShortReadRow))));
@@ -295,7 +301,13 @@ fn image(name: &str) -> Vec<u8> {
 fn small_jpegs_keep_their_size_and_every_row() {
     // `JpegThumbnailCancellationTest`: a JPEG smaller than the limits is not upscaled.
     let mut out = Vec::new();
-    let config = ConvertConfig { max_width: 1000, max_height: 1000, one_bit: true, progressive_jpeg: true };
+    let config = ConvertConfig {
+        max_width: 1000,
+        max_height: 1000,
+        one_bit: true,
+        progressive_jpeg: true,
+        ..ConvertConfig::default()
+    };
     paperust_image::convert_image(Cursor::new(image("jpeg_gray.jpg")), &mut out, &config, &mut || false).unwrap();
     assert_eq!(u16::from_le_bytes([out[28], out[29]]), 1, "1-bit output");
     assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 257);
@@ -306,7 +318,13 @@ fn small_jpegs_keep_their_size_and_every_row() {
 #[test]
 fn jpeg_conversion_stops_on_request_and_refuses_what_it_cannot_read() {
     // Baseline only, as on the C3 boards.
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
+    let config = ConvertConfig {
+        max_width: 0,
+        max_height: 0,
+        one_bit: false,
+        progressive_jpeg: false,
+        ..ConvertConfig::default()
+    };
     let convert = |name: &str, abort_after: usize| {
         let mut calls = 0;
         paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || {
@@ -328,7 +346,7 @@ fn jpeg_conversion_stops_on_request_and_refuses_what_it_cannot_read() {
 #[test]
 fn progressive_jpeg_is_chosen_by_its_frame_marker() {
     let convert = |name: &str, max: i32, progressive_jpeg: bool| {
-        let config = ConvertConfig { max_width: max, max_height: max, one_bit: false, progressive_jpeg };
+        let config = ConvertConfig { progressive_jpeg, ..ConvertConfig::new(max, max, false) };
         paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || false)
     };
     assert!(convert("jpeg_progressive.jpg", 100, true).is_ok(), "the X4 Pro converts progressive JPEG");
@@ -343,7 +361,13 @@ fn progressive_jpeg_is_chosen_by_its_frame_marker() {
     // reports it as a cancellation.
     let mut file = Cursor::new(image("jpeg420.jpg"));
     assert_eq!(paperust_image::select_jpeg(&mut file, &mut || true).unwrap(), None);
-    let config = ConvertConfig { max_width: 100, max_height: 100, one_bit: false, progressive_jpeg: true };
+    let config = ConvertConfig {
+        max_width: 100,
+        max_height: 100,
+        one_bit: false,
+        progressive_jpeg: true,
+        ..ConvertConfig::default()
+    };
     for limit in 0..600 {
         let mut polls = 0;
         let result = paperust_image::convert_image(
@@ -366,7 +390,13 @@ fn progressive_jpeg_is_chosen_by_its_frame_marker() {
 /// `ProgressiveJpegFactoryTest`: what the marker walk refuses before any decoder runs.
 #[test]
 fn the_marker_walk_refuses_damage_and_other_codings() {
-    let config = ConvertConfig { max_width: 100, max_height: 100, one_bit: false, progressive_jpeg: true };
+    let config = ConvertConfig {
+        max_width: 100,
+        max_height: 100,
+        one_bit: false,
+        progressive_jpeg: true,
+        ..ConvertConfig::default()
+    };
     let convert =
         |bytes: Vec<u8>| paperust_image::convert_image(Cursor::new(bytes), &mut Vec::new(), &config, &mut || false);
     let valid = image("jpeg_progressive.jpg");
@@ -387,7 +417,8 @@ fn a_progressive_image_reduced_to_one_pixel_keeps_its_gray() {
         std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/images/progressive-fixtures/gray-maximum.jpg"))
             .unwrap();
     for one_bit in [false, true] {
-        let config = ConvertConfig { max_width: 1, max_height: 1, one_bit, progressive_jpeg: true };
+        let config =
+            ConvertConfig { max_width: 1, max_height: 1, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
         let mut out = Vec::new();
         paperust_image::convert_image(Cursor::new(&gray), &mut out, &config, &mut || false).unwrap();
         assert_eq!(i32::from_le_bytes(out[18..22].try_into().unwrap()), 1, "one pixel wide");
@@ -432,7 +463,13 @@ fn vertically_subsampled_jpegs_decode_whole() {
     // picojpeg's Winograd IDCT and libjpeg's differ by rounding only.
     assert!(largest <= 8 && mean < 1.0, "largest difference {largest}, mean {mean:.2}");
 
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
+    let config = ConvertConfig {
+        max_width: 0,
+        max_height: 0,
+        one_bit: false,
+        progressive_jpeg: false,
+        ..ConvertConfig::default()
+    };
     let mut out = Vec::new();
     paperust_image::convert_image(Cursor::new(image("jpeg440_white.jpg")), &mut out, &config, &mut || false).unwrap();
     let row_bytes = paperust_image::row_size(64, 2);
@@ -463,7 +500,13 @@ fn fitted_sizes_of_png_scaling() {
 
 #[test]
 fn png_conversion_refuses_what_it_cannot_read() {
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: true, progressive_jpeg: false };
+    let config = ConvertConfig {
+        max_width: 0,
+        max_height: 0,
+        one_bit: true,
+        progressive_jpeg: false,
+        ..ConvertConfig::default()
+    };
     let convert =
         |name: &str| paperust_image::convert_image(Cursor::new(image(name)), &mut Vec::new(), &config, &mut || false);
     assert!(matches!(convert("png_interlaced.png"), Err(ConvertError::Unsupported)), "interlaced");
@@ -482,16 +525,6 @@ fn png_conversion_refuses_what_it_cannot_read() {
 /// pngle skips text chunks of any size; so does the port, without holding them in memory.
 #[test]
 fn png_metadata_of_any_size_is_skipped() {
-    fn crc32(data: &[u8]) -> u32 {
-        let mut crc = 0xFFFF_FFFFu32;
-        for byte in data {
-            crc ^= u32::from(*byte);
-            for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-            }
-        }
-        !crc
-    }
     let original = image("png_gray8.png");
     let mut body = b"tEXtComment\0".to_vec();
     body.extend(std::iter::repeat_n(b'x', 600_000));
@@ -501,10 +534,86 @@ fn png_metadata_of_any_size_is_skipped() {
     // After the 8-byte signature and the 25-byte IHDR chunk.
     let mut with_text = original.clone();
     with_text.splice(33..33, chunk);
-    let config = ConvertConfig { max_width: 0, max_height: 0, one_bit: false, progressive_jpeg: false };
+    let config = ConvertConfig {
+        max_width: 0,
+        max_height: 0,
+        one_bit: false,
+        progressive_jpeg: false,
+        ..ConvertConfig::default()
+    };
     let convert = |bytes: &[u8]| {
         let mut out = Vec::new();
         paperust_image::convert_image(Cursor::new(bytes), &mut out, &config, &mut || false).map(|()| out)
     };
     assert_eq!(convert(&with_text).unwrap(), convert(&original).unwrap());
+}
+
+/// One budget for every decoder: the default one refuses what the converters refused before
+/// (over 2048 x 3072 pixels) as `TooLarge`, a larger one takes it, and a small one refuses what
+/// does not fit its memory, before anything large is allocated.
+#[test]
+fn every_format_converts_within_the_budget() {
+    let wide_bmp = gradient(3000, 4, true);
+    let wide_png = {
+        // 3000 x 4, 8-bit gray, one zlib block of zeros (filter byte and pixels).
+        let raw = vec![0u8; 4 * 3001];
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut chunk = |kind: &[u8; 4], data: &[u8]| {
+            png.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            png.extend_from_slice(&body);
+            png.extend_from_slice(&crc32(&body).to_be_bytes());
+        };
+        let mut ihdr = 3000u32.to_be_bytes().to_vec();
+        ihdr.extend_from_slice(&4u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]);
+        chunk(b"IHDR", &ihdr);
+        chunk(b"IDAT", &miniz_zlib(&raw));
+        chunk(b"IEND", &[]);
+        png
+    };
+    let wide_jpeg = image("jpeg_too_wide.jpg");
+    let large = paperust_image::MemoryBudget::new(1 << 20, 8192, 8192);
+    let small = paperust_image::MemoryBudget::new(16 * 1024, 8192, 8192);
+    for (name, file) in [("bmp", &wide_bmp), ("png", &wide_png), ("jpeg", &wide_jpeg)] {
+        let convert = |budget| {
+            let config = ConvertConfig { budget, ..ConvertConfig::new(480, 800, false) };
+            paperust_image::convert_image(Cursor::new(file), &mut Vec::new(), &config, &mut || false)
+        };
+        assert!(matches!(convert(paperust_image::MemoryBudget::DEFAULT), Err(ConvertError::TooLarge)), "{name}");
+        assert!(convert(large).is_ok(), "{name} within a larger budget");
+        assert!(matches!(convert(small), Err(ConvertError::TooLarge)), "{name} over a small budget");
+    }
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for byte in data {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+/// A zlib stream of `data` in stored blocks.
+fn miniz_zlib(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x78, 0x01];
+    let blocks: Vec<&[u8]> = data.chunks(65535).collect();
+    for (index, block) in blocks.iter().enumerate() {
+        out.push(u8::from(index + 1 == blocks.len()));
+        let len = block.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(block);
+    }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in data {
+        s1 = (s1 + u32::from(b)) % 65521;
+        s2 = (s2 + s1) % 65521;
+    }
+    out.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+    out
 }

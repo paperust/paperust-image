@@ -166,12 +166,11 @@ fn damaged_files_are_refused() {
     bad.splice(scan.0..scan.0, valid[scan.0..scan.1].iter().copied());
     reject(bad, "repeated first transmission");
 
-    let padded = pad_to(valid.clone(), 512 * 1024);
-    let exact = decode(&padded);
-    assert!(exact.result.is_ok() && exact.pixels == decode(&valid).pixels, "exactly 512 KiB decodes the same");
-    let mut oversized = padded;
-    oversized.push(b' ');
-    assert_eq!(decode(&oversized).result, Err(ProgressiveError::Unsupported), "over 512 KiB");
+    // The size of the file does not matter: it was refused over 512 KiB, which real covers are.
+    for size in [512 * 1024, 512 * 1024 + 1, 3 * 1024 * 1024] {
+        let padded = decode(&pad_to(valid.clone(), size));
+        assert!(padded.result.is_ok() && padded.pixels == decode(&valid).pixels, "{size} bytes decode the same");
+    }
 }
 
 #[test]

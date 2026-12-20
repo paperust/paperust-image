@@ -7,7 +7,7 @@ use crate::convert::ConvertError;
 use crate::dither::{AtkinsonDitherer, adjust_pixel, luminance, quantize_simple};
 use crate::pipeline::{RowSource, SourceInfo};
 
-/// Largest image read, as in C++; also bounds every row buffer.
+/// Largest image [`BmpReader::new`] reads, as in C++; also bounds every row buffer.
 pub const MAX_WIDTH: i32 = 2048;
 pub const MAX_HEIGHT: i32 = 3072;
 /// File header and the `BITMAPINFOHEADER` that follows it.
@@ -67,8 +67,14 @@ pub struct BmpReader<R> {
 
 impl<R: Read + Seek> BmpReader<R> {
     /// Reads the headers and the palette. With `dithering`, [`Self::read_row`] dithers images
-    /// of more than two bits per pixel instead of quantizing them.
-    pub fn new(mut input: R, dithering: bool) -> Result<Self, BmpError> {
+    /// of more than two bits per pixel instead of quantizing them. Images over [`MAX_WIDTH`] x
+    /// [`MAX_HEIGHT`] are [`BmpError::ImageTooLarge`].
+    pub fn new(input: R, dithering: bool) -> Result<Self, BmpError> {
+        Self::with_limits(input, dithering, MAX_WIDTH, MAX_HEIGHT)
+    }
+
+    /// [`Self::new`] for images of at most `max_width` x `max_height`.
+    pub fn with_limits(mut input: R, dithering: bool, max_width: i32, max_height: i32) -> Result<Self, BmpError> {
         let file_size = input.seek(SeekFrom::End(0))?;
         input.seek(SeekFrom::Start(0))?;
         if file_size < HEADER_SIZE as u64 {
@@ -113,7 +119,7 @@ impl<R: Read + Seek> BmpReader<R> {
         if width <= 0 || height <= 0 {
             return Err(BmpError::BadDimensions);
         }
-        if width > MAX_WIDTH || height > MAX_HEIGHT {
+        if width > max_width || height > max_height {
             return Err(BmpError::ImageTooLarge);
         }
         let row_bytes = row_size(width as usize, usize::from(bpp));
@@ -336,6 +342,11 @@ impl<R: Read + Seek> BmpRows<R> {
             return Err(BmpError::ShortReadRow);
         }
         Ok(Self { raw: vec![0; reader.row_bytes()], reader, y: 0 })
+    }
+
+    /// The memory of the source: the reader and one stored row.
+    pub fn decoder_bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + self.raw.len()
     }
 }
 

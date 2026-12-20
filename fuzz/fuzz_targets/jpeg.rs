@@ -19,9 +19,9 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     for (max_width, max_height, one_bit) in [(0, 0, false), (41, 29, true)] {
-        let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true };
+        let config = ConvertConfig { max_width, max_height, one_bit, progressive_jpeg: true, ..ConvertConfig::default() };
         let _ = convert_jpeg(Cursor::new(data), &mut std::io::sink(), &config, &mut || false);
     }
-    let config = ConvertConfig { max_width: 120, max_height: 90, one_bit: false, progressive_jpeg: true };
+    let config = ConvertConfig { max_width: 120, max_height: 90, one_bit: false, progressive_jpeg: true, ..ConvertConfig::default() };
     let _ = convert_image(Cursor::new(data), &mut std::io::sink(), &config, &mut || false);
 });

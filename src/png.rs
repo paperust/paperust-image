@@ -13,7 +13,7 @@ use std::io::{self, Read};
 use miniz_oxide::inflate::stream::{InflateState, inflate};
 use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 
-use crate::convert::ConvertError;
+use crate::convert::{ConvertConfig, ConvertError};
 use crate::dither::luminance;
 use crate::pipeline::{RowSource, SourceInfo};
 
@@ -70,8 +70,7 @@ pub enum PngError {
     Overconsumed,
     /// "CRC mismatch"
     Crc,
-    /// "Insufficient memory": also a scanline above [`MAX_SCANLINE_BYTES`], which pngle would
-    /// try to allocate.
+    /// "Insufficient memory": the scanline buffers could not be allocated.
     OutOfMemory,
     /// Not pngle's: the converter's read buffer filled up with bytes the decoder would not take
     /// (`PngToBmpConverter` gives up then), or the file ended before the last row.
@@ -90,9 +89,6 @@ struct PngHeader {
     interlace: u8,
 }
 
-/// Largest scanline accepted. The converter's 2048-pixel limit needs 16 KiB at most (RGBA, 16
-/// bits); wider lines are what pngle's `calloc` fails on in the firmware.
-const MAX_SCANLINE_BYTES: u64 = 64 * 1024;
 /// The read buffer of `PngToBmpConverter`: a file whose bytes the decoder stops taking fails
 /// once this much is waiting.
 const PNG_READ_BUFFER: usize = 1024;
@@ -158,6 +154,7 @@ fn on_white(gray: u8, alpha: u8) -> u8 {
 /// A PNG decoded row by row into gray ([`luminance`], laid on white by the alpha), for the
 /// [`crate::Pipeline`].
 pub struct PngRows<R> {
+    config: ConvertConfig,
     input: R,
     buffer: Vec<u8>,
     /// The bytes of `buffer` not taken yet.
@@ -195,13 +192,12 @@ pub struct PngRows<R> {
 
 impl<R: Read> PngRows<R> {
     /// Reads the file up to its first image data: the signature, IHDR, the palette and tRNS.
-    /// [`ConvertError::TooLarge`] for an image of more than `max_width` x `max_height` pixels,
-    /// read from the first 24 bytes before anything else; [`ConvertError::Unsupported`] for
-    /// another file or an interlaced PNG.
+    /// [`ConvertError::TooLarge`] for an image over the budget of `config`: its size is read from
+    /// the first 24 bytes before anything else, its memory from IHDR.
+    /// [`ConvertError::Unsupported`] for another file or an interlaced PNG.
     pub fn new(
         mut input: R,
-        max_width: u32,
-        max_height: u32,
+        config: &ConvertConfig,
         should_abort: &mut dyn FnMut() -> bool,
     ) -> Result<Self, ConvertError> {
         let mut buffer = vec![0u8; PNG_READ_BUFFER];
@@ -222,10 +218,11 @@ impl<R: Read> PngRows<R> {
         }
         let width = u32::from_be_bytes([buffer[16], buffer[17], buffer[18], buffer[19]]);
         let height = u32::from_be_bytes([buffer[20], buffer[21], buffer[22], buffer[23]]);
-        if width == 0 || height == 0 || width > max_width || height > max_height {
+        if width == 0 || height == 0 || width > config.budget.max_width || height > config.budget.max_height {
             return Err(ConvertError::TooLarge);
         }
         let mut rows = Self {
+            config: *config,
             input,
             buffer,
             start: 0,
@@ -494,14 +491,14 @@ impl<R: Read> PngRows<R> {
         if let Some(error) = error {
             return Err(ConvertError::Png(error));
         }
-        let stride = self.stride();
-        if stride > MAX_SCANLINE_BYTES {
-            return Err(ConvertError::Png(PngError::OutOfMemory));
-        }
+        let stride = usize::try_from(self.stride()).map_err(|_| ConvertError::TooLarge)?;
+        // The inflater, the read buffer, the palette, its grays and tRNS, two scanlines.
+        let fixed = std::mem::size_of::<InflateState>() + PNG_READ_BUFFER + 768 + 256 + 256;
+        let scanlines = stride.saturating_mul(2).saturating_add(1);
+        self.config.check_budget(self.hdr.width, self.hdr.height, fixed.saturating_add(scanlines))?;
         if self.hdr.interlace != 0 {
             return Err(ConvertError::Unsupported);
         }
-        let stride = stride as usize;
         let mut line = Vec::new();
         let mut previous = Vec::new();
         if line.try_reserve_exact(stride + 1).is_err() || previous.try_reserve_exact(stride).is_err() {
@@ -813,7 +810,8 @@ mod tests {
 
     /// The gray rows of `file` read `step` bytes at a time, or the error.
     fn decode(file: &[u8], step: usize) -> Result<Vec<u8>, ConvertError> {
-        let mut rows = PngRows::new(Pieces { data: file, step }, 2048, 3072, &mut || false)?;
+        let config = ConvertConfig::default();
+        let mut rows = PngRows::new(Pieces { data: file, step }, &config, &mut || false)?;
         let SourceInfo { width, height } = rows.info();
         let mut gray = vec![0u8; (width * height) as usize];
         for row in gray.chunks_exact_mut(width as usize) {

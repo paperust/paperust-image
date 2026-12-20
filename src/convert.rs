@@ -5,18 +5,12 @@
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use crate::bmp::{BmpError, BmpReader, BmpRows, row_size, write_header};
+use crate::budget::MemoryBudget;
 use crate::dither::{Atkinson1BitDitherer, AtkinsonDitherer, adjust_pixel};
-use crate::jpeg::{JpegDecoder, JpegError, JpegRows, decode_mcu_row, mcu_row_buffer};
-use crate::pipeline::Pipeline;
+use crate::jpeg::{JpegDecoder, JpegError, JpegRows, decode_mcu_row, jpeg_decoder_bytes};
+use crate::pipeline::{Pipeline, RowSource, pipeline_bytes};
 use crate::png::{PngError, PngRows};
-use crate::progressive::{self, ProgressiveDecoder, ProgressiveError, progressive_error};
-
-/// Largest JPEG converted, as in C++.
-const MAX_JPEG_WIDTH: u16 = 2048;
-const MAX_JPEG_HEIGHT: u16 = 3072;
-/// Largest PNG converted, as in C++.
-const MAX_PNG_WIDTH: u32 = 2048;
-const MAX_PNG_HEIGHT: u32 = 3072;
+use crate::progressive::{self, ProgressiveDecoder, ProgressiveError, progressive_decoder_bytes, progressive_error};
 
 /// The kind of an image file, by its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +44,36 @@ pub struct ConvertConfig {
     /// Decode progressive JPEG too. The C++ firmware has it on the X4 Pro only: its band of
     /// coefficients and tables take some 20 KiB plus 136 bytes per 8 pixels of width.
     pub progressive_jpeg: bool,
+    /// What the conversion may take; a larger image is [`ConvertError::TooLarge`].
+    pub budget: MemoryBudget,
+}
+
+impl ConvertConfig {
+    /// A conversion to fit `max_width` x `max_height` (0: the size of the image), with
+    /// progressive JPEG and [`MemoryBudget::DEFAULT`].
+    pub const fn new(max_width: i32, max_height: i32, one_bit: bool) -> Self {
+        Self { max_width, max_height, one_bit, progressive_jpeg: true, budget: MemoryBudget::DEFAULT }
+    }
+
+    /// Whether an image of `width` x `height` whose decoder takes `decoder_bytes` fits the
+    /// budget together with the pipeline that converts it; [`ConvertError::TooLarge`] if not.
+    pub fn check_budget(&self, width: u32, height: u32, decoder_bytes: usize) -> Result<(), ConvertError> {
+        let budget = &self.budget;
+        if width > budget.max_width || height > budget.max_height {
+            return Err(ConvertError::TooLarge);
+        }
+        if decoder_bytes.saturating_add(pipeline_bytes(width, height, self)) > budget.bytes {
+            return Err(ConvertError::TooLarge);
+        }
+        Ok(())
+    }
+}
+
+impl Default for ConvertConfig {
+    /// The size of the image, four gray levels.
+    fn default() -> Self {
+        Self::new(0, 0, false)
+    }
 }
 
 #[derive(Debug)]
@@ -135,14 +159,22 @@ impl RowEncoder {
 }
 
 /// Converts a BMP into a top-down 1- or 2-bit BMP that fits the configured size. The working
-/// memory is a few rows of the input and output widths.
+/// memory is a few rows of the input and output widths, within the budget.
 pub fn convert_bmp<R: Read + Seek, W: Write>(
     input: R,
     out: &mut W,
     config: &ConvertConfig,
     should_abort: &mut dyn FnMut() -> bool,
 ) -> Result<(), ConvertError> {
-    let rows = BmpRows::new(BmpReader::new(input, false)?)?;
+    let budget = &config.budget;
+    let max = |value: u32| i32::try_from(value).unwrap_or(i32::MAX);
+    let reader = match BmpReader::with_limits(input, false, max(budget.max_width), max(budget.max_height)) {
+        Err(BmpError::ImageTooLarge) => return Err(ConvertError::TooLarge),
+        reader => reader?,
+    };
+    let rows = BmpRows::new(reader)?;
+    let info = rows.info();
+    config.check_budget(info.width, info.height, rows.decoder_bytes())?;
     Pipeline::new(rows, config)?.run(out, should_abort)
 }
 
@@ -200,7 +232,7 @@ pub fn is_progressive_or_arithmetic<R: Read + Seek>(input: &mut R) -> io::Result
 }
 
 /// Converts a baseline JPEG into a top-down 1- or 2-bit BMP that fits the configured size, as
-/// `JpegToBmpConverter` does: luma only, one row of MCUs at a time (at most 64 KiB), then the
+/// `JpegToBmpConverter` does: luma only, one row of MCUs at a time (within the budget), then the
 /// same scaling, tone curve and dithering as every image.
 pub fn convert_jpeg<R: Read + Seek, W: Write>(
     mut input: R,
@@ -216,14 +248,12 @@ pub fn convert_jpeg<R: Read + Seek, W: Write>(
     }
     let decoder = JpegDecoder::new(input)?;
     let info = decoder.info();
-    if info.width > MAX_JPEG_WIDTH || info.height > MAX_JPEG_HEIGHT {
-        return Err(ConvertError::TooLarge);
-    }
-    Pipeline::new(JpegRows::new(decoder)?, config)?.run(out, should_abort)
+    config.check_budget(u32::from(info.width), u32::from(info.height), jpeg_decoder_bytes(&info))?;
+    Pipeline::new(JpegRows::new(decoder), config)?.run(out, should_abort)
 }
 
-/// Decodes the luma of a baseline JPEG row by row, top first, one row of MCUs at a time (at
-/// most 64 KiB), and hands every row of the image width to `row`.
+/// Decodes the luma of a baseline JPEG row by row, top first, one row of MCUs at a time (the
+/// width by 8 or 16 bytes), and hands every row of the image width to `row`.
 pub fn decode_jpeg_rows<R: Read>(
     decoder: &mut JpegDecoder<R>,
     should_abort: &mut dyn FnMut() -> bool,
@@ -231,7 +261,7 @@ pub fn decode_jpeg_rows<R: Read>(
 ) -> Result<(), ConvertError> {
     let info = decoder.info();
     let (width, height, mcu_height) = (usize::from(info.width), usize::from(info.height), usize::from(info.mcu_height));
-    let mut rows = mcu_row_buffer(&info)?;
+    let mut rows = vec![0u8; width * mcu_height];
     for mcu_y in 0..usize::from(info.mcus_per_col) {
         decode_mcu_row(decoder, &mut rows, should_abort)?;
         for line in rows.chunks_exact(width).take(height.saturating_sub(mcu_y * mcu_height)) {
@@ -314,7 +344,7 @@ fn select_jpeg_kind<R: Read + Seek>(
 
 /// Converts a progressive JPEG, as `ProgressiveJpegImageConverter` does: luma decoded band by
 /// band, then the same scaling, tone curve and dithering as every image. Both size limits must
-/// be set.
+/// be set. The band of coefficients must fit the budget; the size of the file does not matter.
 pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
     mut input: R,
     out: &mut W,
@@ -328,6 +358,7 @@ pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
         return Err(ConvertError::Aborted);
     }
     let info = progressive::probe(&mut input, should_abort).map_err(progressive_error)?;
+    config.check_budget(u32::from(info.width), u32::from(info.height), progressive_decoder_bytes(&info))?;
     let decoder = ProgressiveDecoder::new(input, &info, should_abort).map_err(progressive_error)?;
     Pipeline::new(decoder, config)?.run(out, should_abort)
 }
@@ -336,7 +367,8 @@ pub fn convert_progressive_jpeg<R: Read + Seek, W: Write>(
 /// from pngle 1.0.2) gives every row as gray by [`crate::luminance`], laid on white by its
 /// alpha, and each row takes the same scaling, tone curve and dithering as every image. The
 /// file is read 1 KiB at a time as in C++, so damaged files fail where C++ fails. Memory does
-/// not depend on the height: about 45 KiB of decoder, two scanlines and the output rows.
+/// not depend on the height: about 46 KiB of decoder, two scanlines and the output rows, within
+/// the budget.
 ///
 /// Interlaced PNG is refused as unsupported (a deliberate difference): its rows only complete
 /// in the last pass, which needs the whole image in memory; C++ takes the pixels of every pass
@@ -347,7 +379,7 @@ pub fn convert_png<R: Read, W: Write>(
     config: &ConvertConfig,
     should_abort: &mut dyn FnMut() -> bool,
 ) -> Result<(), ConvertError> {
-    let rows = PngRows::new(input, MAX_PNG_WIDTH, MAX_PNG_HEIGHT, should_abort)?;
+    let rows = PngRows::new(input, config, should_abort)?;
     Pipeline::new(rows, config)?.run(out, should_abort)
 }
 
@@ -381,5 +413,46 @@ pub fn convert_image<R: Read + Seek, W: Write>(
         Some(ImageFormat::Jpeg) => convert_jpeg(input, out, config, should_abort),
         Some(ImageFormat::Png) => convert_png(input, out, config, should_abort),
         None => Err(ConvertError::Unsupported),
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::progressive::{ComponentInfo, ProgressiveInfo};
+
+    fn progressive(width: u16, height: u16, h: u8, v: u8) -> ProgressiveInfo {
+        let luma = ComponentInfo { id: 1, horizontal: h, vertical: v, quantizer: 0 };
+        let chroma = ComponentInfo { id: 2, horizontal: 1, vertical: 1, quantizer: 1 };
+        ProgressiveInfo {
+            width,
+            height,
+            component_count: 3,
+            max_horizontal: h,
+            max_vertical: v,
+            components: [luma, chroma, ComponentInfo { id: 3, ..chroma }],
+        }
+    }
+
+    /// The default budget takes the largest images the converters took before it in the common
+    /// formats, at full size: a progressive JPEG of 4:2:0 colour and an RGBA PNG of 16 bits,
+    /// 2048 x 3072. Luma sampled 4 x 4, which no common encoder makes, needs more there.
+    #[test]
+    fn the_default_budget_takes_what_the_converters_took() {
+        let config = ConvertConfig::default();
+        for (h, v) in [(1, 1), (2, 1), (2, 2)] {
+            let info = progressive(2048, 3072, h, v);
+            assert!(config.check_budget(2048, 3072, progressive_decoder_bytes(&info)).is_ok(), "{h}x{v}");
+        }
+        let info = progressive(2048, 3072, 4, 4);
+        assert!(config.check_budget(2048, 3072, progressive_decoder_bytes(&info)).is_err(), "4x4");
+        let png = std::mem::size_of::<miniz_oxide::inflate::stream::InflateState>() + 1024 + 1280 + 2 * 16384 + 1;
+        assert!(config.check_budget(2048, 3072, png).is_ok());
+        assert!(matches!(config.check_budget(2049, 16, 0), Err(ConvertError::TooLarge)));
+        assert!(matches!(config.check_budget(16, 3073, 0), Err(ConvertError::TooLarge)));
+        let full =
+            ConvertConfig { budget: MemoryBudget::new(1 << 20, 8192, 8192), ..ConvertConfig::new(480, 800, true) };
+        let info = progressive(8192, 8192, 2, 2);
+        assert!(full.check_budget(8192, 8192, progressive_decoder_bytes(&info)).is_ok());
     }
 }

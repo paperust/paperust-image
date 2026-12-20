@@ -925,12 +925,8 @@ impl<R: Read> JpegDecoder<R> {
     }
 }
 
-/// Bytes of one row of MCUs of luma; with the width limit of the converter it is never reached
-/// by a valid file.
-pub(crate) const MAX_MCU_ROW_BYTES: usize = 65536;
-
 /// The luma of a baseline JPEG row by row, top first, for the [`crate::Pipeline`]: one row of
-/// MCUs at a time (at most [`MAX_MCU_ROW_BYTES`]).
+/// MCUs at a time ([`jpeg_decoder_bytes`]).
 pub struct JpegRows<R> {
     decoder: JpegDecoder<R>,
     info: ImageInfo,
@@ -942,11 +938,10 @@ pub struct JpegRows<R> {
 }
 
 impl<R: Read> JpegRows<R> {
-    /// [`ConvertError::TooLarge`] when a row of MCUs takes more than [`MAX_MCU_ROW_BYTES`].
-    pub fn new(decoder: JpegDecoder<R>) -> Result<Self, ConvertError> {
+    pub fn new(decoder: JpegDecoder<R>) -> Self {
         let info = decoder.info();
-        let rows = mcu_row_buffer(&info)?;
-        Ok(Self { decoder, info, rows, mcu_y: 0, row: 0, rows_left: 0 })
+        let rows = vec![0; usize::from(info.width) * usize::from(info.mcu_height)];
+        Self { decoder, info, rows, mcu_y: 0, row: 0, rows_left: 0 }
     }
 
     fn decode_mcu_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
@@ -959,13 +954,9 @@ impl<R: Read> JpegRows<R> {
     }
 }
 
-/// The buffer of one row of MCUs of luma; [`ConvertError::TooLarge`] over [`MAX_MCU_ROW_BYTES`].
-pub(crate) fn mcu_row_buffer(info: &ImageInfo) -> Result<Vec<u8>, ConvertError> {
-    let bytes = usize::from(info.width) * usize::from(info.mcu_height);
-    if bytes > MAX_MCU_ROW_BYTES {
-        return Err(ConvertError::TooLarge);
-    }
-    Ok(vec![0; bytes])
+/// The memory of [`JpegRows`] for an image: the decoder and one row of MCUs of luma.
+pub(crate) fn jpeg_decoder_bytes(info: &ImageInfo) -> usize {
+    std::mem::size_of::<JpegDecoder<std::io::Empty>>() + usize::from(info.width) * usize::from(info.mcu_height)
 }
 
 /// Decodes the next row of MCUs into `rows` (the image width by the MCU height), polling
