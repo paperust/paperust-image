@@ -623,8 +623,8 @@ fn miniz_zlib(data: &[u8]) -> Vec<u8> {
 #[test]
 fn tone_curves() {
     let table = paperust_image::Tone::DEFAULT.table();
-    for gray in 0..=255 {
-        assert_eq!(i32::from(table[gray]), adjust_pixel(gray as i32), "gray {gray}");
+    for (gray, &toned) in table.iter().enumerate() {
+        assert_eq!(i32::from(toned), adjust_pixel(gray as i32), "gray {gray}");
     }
     let flat = paperust_image::Tone { contrast: 100, gamma: 100 }.table();
     assert!(flat.iter().enumerate().all(|(gray, &toned)| usize::from(toned) == gray), "identity");
