@@ -328,6 +328,11 @@ pub fn row_size(width: usize, bpp: usize) -> usize {
 /// Writes the header of a top-down BMP of `width` by `height` at 1 or 2 bits per pixel, with
 /// the palette the reader expects: black and white, or black, two grays and white.
 pub fn write_header(out: &mut impl Write, width: i32, height: i32, bpp: u16) -> io::Result<()> {
+    out.write_all(&header(width, height, bpp)?)
+}
+
+/// The bytes of [`write_header`]; not generic, so that every writer shares one copy of it.
+fn header(width: i32, height: i32, bpp: u16) -> io::Result<Vec<u8>> {
     if width <= 0 || height <= 0 || !matches!(bpp, 1 | 2) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad BMP size"));
     }
@@ -364,5 +369,5 @@ pub fn write_header(out: &mut impl Write, width: i32, height: i32, bpp: u16) -> 
             header.extend_from_slice(&[level, level, level, 0x00]);
         }
     }
-    out.write_all(&header)
+    Ok(header)
 }
