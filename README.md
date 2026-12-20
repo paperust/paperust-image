@@ -73,8 +73,8 @@ Memory never depends on the image height or the file size. `MemoryBudget::DEFAUL
 
 - Damaged, truncated and hostile files (decompression bombs, oversized dimensions, broken
   checksums, too many scans) end in an error, never in a panic or unbounded memory.
-- The `jpeg` and `png` fuzz targets run the decoders and converters on generated input (see
-  [Fuzzing](#fuzzing)).
+- The `jpeg`, `png`, `bmp` and `pipeline` fuzz targets run the decoders, the converters and the
+  pipeline on generated input (see [Fuzzing](#fuzzing)).
 - No `unsafe` code (`unsafe_code = "forbid"` in `[workspace.lints.rust]`), and no `unwrap`,
   `expect` or `panic!` outside tests.
 
@@ -105,7 +105,7 @@ All tools come from the Nix dev shell (`flake.nix`).
 nix develop -c just check      # cargo fmt --check, clippy -D warnings, tests
 nix develop -c just test       # tests only
 nix develop -c just bless      # rewrite the snapshots in testdata/golden/images
-nix develop -c just fuzz 60    # fuzz both targets for 60 s
+nix develop -c just fuzz 60    # fuzz every target for 60 s
 ```
 
 The crate depends on no other Paperust repository and builds on its own, without the sibling
@@ -149,13 +149,16 @@ the `images_*.pbm` frames here through `PAPERUST_IMAGE_DIR`.
 
 ## Fuzzing
 
-`fuzz/` is a separate cargo-fuzz workspace with two targets: `jpeg` (the baseline decoder alone,
-`convert_jpeg` at two sizes and `convert_image` with progressive JPEG on) and `png`
-(`convert_png` at full size and scaled).
+`fuzz/` is a separate cargo-fuzz workspace with four targets: `jpeg` (the baseline decoder alone,
+`convert_jpeg` at two sizes and `convert_image` with progressive JPEG on), `png` (`convert_png`
+at full size and scaled), `bmp` (`BmpReader` row by row, and `convert_bmp` at two sizes with
+every dithering, within the default budget and within 8 KiB) and `pipeline` (rows of any size
+through the pipeline to any target size, with every dithering, tone and linear light: the
+output must be a complete BMP of the size announced).
 
 ```sh
-nix develop -c just fuzz-all 120  # both targets for 120 s, as the CI is to run them
-nix develop -c just fuzz          # both targets for 300 s, in parallel
+nix develop -c just fuzz-all 120  # every target for 120 s, as the CI is to run them
+nix develop -c just fuzz          # every target for 300 s, in parallel
 nix develop -c just fuzz 60 png   # the named targets for 60 s
 ```
 
