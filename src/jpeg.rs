@@ -10,6 +10,9 @@
 
 use std::io::{ErrorKind, Read};
 
+use crate::convert::ConvertError;
+use crate::pipeline::{RowSource, SourceInfo};
+
 /// Why a JPEG cannot be decoded; the picojpeg error codes that the decoder can return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JpegError {
@@ -918,6 +921,104 @@ impl<R: Read> JpegDecoder<R> {
             }
             self.transform_block_grayscale(block);
         }
+        Ok(())
+    }
+}
+
+/// Bytes of one row of MCUs of luma; with the width limit of the converter it is never reached
+/// by a valid file.
+pub(crate) const MAX_MCU_ROW_BYTES: usize = 65536;
+
+/// The luma of a baseline JPEG row by row, top first, for the [`crate::Pipeline`]: one row of
+/// MCUs at a time (at most [`MAX_MCU_ROW_BYTES`]).
+pub struct JpegRows<R> {
+    decoder: JpegDecoder<R>,
+    info: ImageInfo,
+    rows: Vec<u8>,
+    /// The next row of MCUs to decode, and the rows of the last one not taken yet.
+    mcu_y: usize,
+    row: usize,
+    rows_left: usize,
+}
+
+impl<R: Read> JpegRows<R> {
+    /// [`ConvertError::TooLarge`] when a row of MCUs takes more than [`MAX_MCU_ROW_BYTES`].
+    pub fn new(decoder: JpegDecoder<R>) -> Result<Self, ConvertError> {
+        let info = decoder.info();
+        let rows = mcu_row_buffer(&info)?;
+        Ok(Self { decoder, info, rows, mcu_y: 0, row: 0, rows_left: 0 })
+    }
+
+    fn decode_mcu_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        decode_mcu_row(&mut self.decoder, &mut self.rows, should_abort)?;
+        let mcu_height = usize::from(self.info.mcu_height);
+        self.rows_left = mcu_height.min(usize::from(self.info.height).saturating_sub(self.mcu_y * mcu_height));
+        self.row = 0;
+        self.mcu_y += 1;
+        Ok(())
+    }
+}
+
+/// The buffer of one row of MCUs of luma; [`ConvertError::TooLarge`] over [`MAX_MCU_ROW_BYTES`].
+pub(crate) fn mcu_row_buffer(info: &ImageInfo) -> Result<Vec<u8>, ConvertError> {
+    let bytes = usize::from(info.width) * usize::from(info.mcu_height);
+    if bytes > MAX_MCU_ROW_BYTES {
+        return Err(ConvertError::TooLarge);
+    }
+    Ok(vec![0; bytes])
+}
+
+/// Decodes the next row of MCUs into `rows` (the image width by the MCU height), polling
+/// `should_abort` before it and every four MCUs.
+pub(crate) fn decode_mcu_row<R: Read>(
+    decoder: &mut JpegDecoder<R>,
+    rows: &mut [u8],
+    should_abort: &mut dyn FnMut() -> bool,
+) -> Result<(), ConvertError> {
+    let info = decoder.info();
+    let width = usize::from(info.width);
+    let (mcu_width, mcu_height) = (usize::from(info.mcu_width), usize::from(info.mcu_height));
+    if should_abort() {
+        return Err(ConvertError::Aborted);
+    }
+    rows.fill(0);
+    for mcu_x in 0..usize::from(info.mcus_per_row) {
+        decoder.decode_mcu()?;
+        let luma = decoder.mcu_luma();
+        for block_y in 0..mcu_height {
+            for block_x in 0..mcu_width {
+                let x = mcu_x * mcu_width + block_x;
+                if x >= width {
+                    continue;
+                }
+                // picojpeg keeps the blocks of an MCU at 64 bytes across and 128 down, whatever
+                // the sampling. The C++ converter numbers them row by row instead, which puts the
+                // lower block of a 4:4:0 MCU at 64, an unused block: black lower halves of every
+                // MCU row (fixed here, owner's decision 2026-12-12).
+                let block = (block_y / 8) * 128 + (block_x / 8) * 64;
+                rows[block_y * width + x] = luma[block + (block_y % 8) * 8 + block_x % 8];
+            }
+        }
+        if mcu_x & 3 == 3 && should_abort() {
+            return Err(ConvertError::Aborted);
+        }
+    }
+    Ok(())
+}
+
+impl<R: Read> RowSource for JpegRows<R> {
+    fn info(&self) -> SourceInfo {
+        SourceInfo { width: u32::from(self.info.width), height: u32::from(self.info.height) }
+    }
+
+    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        if self.rows_left == 0 {
+            self.decode_mcu_row(should_abort)?;
+        }
+        let width = usize::from(self.info.width);
+        out[..width].copy_from_slice(&self.rows[self.row * width..][..width]);
+        self.row += 1;
+        self.rows_left -= 1;
         Ok(())
     }
 }

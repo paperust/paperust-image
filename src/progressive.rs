@@ -9,6 +9,9 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
+use crate::convert::ConvertError;
+use crate::pipeline::{RowSource, SourceInfo};
+
 /// Why a progressive JPEG cannot be decoded (`ProgressiveJpeg::Result`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProgressiveError {
@@ -91,46 +94,58 @@ fn is_start_of_frame(marker: i32) -> bool {
 /// as the C++ reader does, and remembers why.
 struct Source<'a, R> {
     input: &'a mut R,
-    size: u32,
     should_abort: &'a mut dyn FnMut() -> bool,
+    win: &'a mut Window,
+}
+
+/// What [`Source`] keeps between the calls of a decoder: the file size, the window and the
+/// first failure.
+struct Window {
+    size: u32,
     failure: Option<ProgressiveError>,
     buffer: [u8; INPUT_BUFFER],
     start: u32,
     length: u16,
 }
 
+impl Window {
+    fn new(size: u32) -> Self {
+        Self { size, failure: None, buffer: [0; INPUT_BUFFER], start: 0, length: 0 }
+    }
+}
+
 impl<R: Read + Seek> Source<'_, R> {
     fn poll(&mut self) -> bool {
-        if self.failure.is_some() {
+        if self.win.failure.is_some() {
             return false;
         }
         if (self.should_abort)() {
-            self.failure = Some(ProgressiveError::Aborted);
+            self.win.failure = Some(ProgressiveError::Aborted);
         }
-        self.failure.is_none()
+        self.win.failure.is_none()
     }
 
     fn at(&mut self, pos: u32) -> i32 {
-        if self.failure.is_some() || pos >= self.size {
+        if self.win.failure.is_some() || pos >= self.win.size {
             return -1;
         }
-        if pos.wrapping_sub(self.start) >= u32::from(self.length) {
+        if pos.wrapping_sub(self.win.start) >= u32::from(self.win.length) {
             if !self.poll() {
                 return -1;
             }
-            let requested = (INPUT_BUFFER as u32).min(self.size - pos) as usize;
+            let requested = (INPUT_BUFFER as u32).min(self.win.size - pos) as usize;
             let read = self
                 .input
                 .seek(SeekFrom::Start(u64::from(pos)))
-                .and_then(|_| self.input.read_exact(&mut self.buffer[..requested]));
+                .and_then(|_| self.input.read_exact(&mut self.win.buffer[..requested]));
             if read.is_err() {
-                self.failure = Some(ProgressiveError::Io);
+                self.win.failure = Some(ProgressiveError::Io);
                 return -1;
             }
-            self.start = pos;
-            self.length = requested as u16;
+            self.win.start = pos;
+            self.win.length = requested as u16;
         }
-        i32::from(self.buffer[(pos - self.start) as usize])
+        i32::from(self.win.buffer[(pos - self.win.start) as usize])
     }
 
     fn word(&mut self, pos: u32) -> i32 {
@@ -141,7 +156,7 @@ impl<R: Read + Seek> Source<'_, R> {
 
     /// The error of a failed read, or damage when the file simply ended.
     fn input_failure(&self) -> ProgressiveError {
-        self.failure.unwrap_or(ProgressiveError::InvalidData)
+        self.win.failure.unwrap_or(ProgressiveError::InvalidData)
     }
 }
 
@@ -491,7 +506,7 @@ fn read_adobe<R: Read + Seek>(src: &mut Source<R>, p: u32, end: u32, transform: 
     }
     for (i, &expected) in b"Adobe".iter().enumerate() {
         if src.at(p + i as u32) != i32::from(expected) {
-            return src.failure.map_or(Ok(()), Err);
+            return src.win.failure.map_or(Ok(()), Err);
         }
     }
     if end - p != 12 {
@@ -653,7 +668,7 @@ fn index_scans<R: Read + Seek>(st: &mut Tables, src: &mut Source<R>) -> Outcome 
             return Err(ProgressiveError::InvalidData);
         }
         let length = src.word(p);
-        if length < 2 || p > src.size || length as u32 > src.size - p {
+        if length < 2 || p > src.win.size || length as u32 > src.win.size - p {
             return Err(src.input_failure());
         }
         let payload = p + 2;
@@ -684,7 +699,7 @@ fn index_scans<R: Read + Seek>(st: &mut Tables, src: &mut Source<R>) -> Outcome 
             0xDA => parse_scan(st, src, payload, end)?,
             _ => {}
         }
-        if let Some(failure) = src.failure {
+        if let Some(failure) = src.win.failure {
             return Err(failure);
         }
         p = end;
@@ -1123,9 +1138,9 @@ fn probe_frame<R: Read + Seek>(
     size: u64,
     should_abort: &mut dyn FnMut() -> bool,
 ) -> Outcome<ProgressiveInfo> {
-    let mut src =
-        Source { input, size: 0, should_abort, failure: None, buffer: [0; INPUT_BUFFER], start: 0, length: 0 };
-    let finish = |src: &Source<R>, result: Outcome<ProgressiveInfo>| match src.failure {
+    let mut win = Window::new(0);
+    let mut src = Source { input, should_abort, win: &mut win };
+    let finish = |src: &Source<R>, result: Outcome<ProgressiveInfo>| match src.win.failure {
         Some(failure) => Err(failure),
         None => result,
     };
@@ -1135,7 +1150,7 @@ fn probe_frame<R: Read + Seek>(
     if size > MAX_FILE_BYTES {
         return finish(&src, Err(ProgressiveError::Unsupported));
     }
-    src.size = size as u32;
+    src.win.size = size as u32;
     if src.at(0) != 0xFF || src.at(1) != 0xD8 {
         let failure = src.input_failure();
         return finish(&src, Err(failure));
@@ -1163,7 +1178,7 @@ fn probe_frame<R: Read + Seek>(
             return finish(&src, Err(ProgressiveError::InvalidData));
         }
         let length = src.word(p);
-        if length < 2 || p > src.size || length as u32 > src.size - p {
+        if length < 2 || p > src.win.size || length as u32 > src.win.size - p {
             let failure = src.input_failure();
             return finish(&src, Err(failure));
         }
@@ -1188,7 +1203,8 @@ fn probe_frame<R: Read + Seek>(
 /// Decodes the luma of a progressive JPEG whose frame [`probe`] read, and hands it to `band`
 /// eight rows at a time (fewer at the bottom): `band(y, pixels, width, rows, stride)`, where row
 /// `r` of the band is `pixels[r * stride..][..width]`. A `false` from `band` stops decoding with
-/// [`ProgressiveError::Stopped`]. Memory: about 12 KiB of tables plus [`band_bytes`].
+/// [`ProgressiveError::Stopped`]. Memory: about 12 KiB of tables plus [`band_bytes`]. The
+/// position of `input` is kept.
 pub fn decode<R: Read + Seek>(
     input: &mut R,
     info: &ProgressiveInfo,
@@ -1196,53 +1212,193 @@ pub fn decode<R: Read + Seek>(
     band: &mut BandSink,
 ) -> Outcome {
     let entry = input.stream_position().map_err(|_| ProgressiveError::Io)?;
-    let size = input.seek(SeekFrom::End(0)).map_err(|_| ProgressiveError::Io)?;
-    let result = decode_image(input, size, info, should_abort, band);
+    let result = decode_bands(&mut *input, info, should_abort, band);
     input.seek(SeekFrom::Start(entry)).map_err(|_| ProgressiveError::Io)?;
     result
 }
 
-fn decode_image<R: Read + Seek>(
-    input: &mut R,
-    size: u64,
+fn decode_bands<R: Read + Seek>(
+    input: R,
     info: &ProgressiveInfo,
     should_abort: &mut dyn FnMut() -> bool,
     band: &mut BandSink,
 ) -> Outcome {
-    if !valid_geometry(info) {
-        return Err(ProgressiveError::InvalidData);
+    let mut decoder = ProgressiveDecoder::new(input, info, should_abort)?;
+    while let Some((y, rows)) = decoder.next_block_row(should_abort)? {
+        if !band(y, &decoder.pixels, decoder.info.width, rows, decoder.stride() as u16) {
+            return Err(ProgressiveError::Stopped);
+        }
     }
-    if should_abort() {
-        return Err(ProgressiveError::Aborted);
+    decoder.finish(should_abort)
+}
+
+/// A progressive JPEG being decoded, one row of blocks (eight rows of pixels) at a time: the
+/// tables, a cursor in every luma scan and the buffers of one band. It owns its input and reads
+/// it at random.
+pub struct ProgressiveDecoder<R> {
+    input: R,
+    win: Window,
+    st: Box<Tables>,
+    info: ProgressiveInfo,
+    g: Geometry,
+    cursors: [Cursor; MAX_LUMA_SCANS],
+    masks: Vec<u64>,
+    coefs: Vec<i16>,
+    pixels: Vec<u8>,
+    /// The band and the row of blocks in it decoded next.
+    band: u16,
+    block_row: u8,
+    /// The rows of the last row of blocks not yet taken by [`RowSource::next_row`].
+    row: u16,
+    rows: u16,
+}
+
+impl<R: Read + Seek> ProgressiveDecoder<R> {
+    /// Indexes the scans of the file, whose frame [`probe`] read as `info`, and makes the buffers
+    /// of one band. Decoding starts at the beginning of `input`, wherever it is.
+    pub fn new(mut input: R, info: &ProgressiveInfo, should_abort: &mut dyn FnMut() -> bool) -> Outcome<Self> {
+        let size = input.seek(SeekFrom::End(0)).map_err(|_| ProgressiveError::Io)?;
+        if !valid_geometry(info) {
+            return Err(ProgressiveError::InvalidData);
+        }
+        if should_abort() {
+            return Err(ProgressiveError::Aborted);
+        }
+        if size > MAX_FILE_BYTES {
+            return Err(ProgressiveError::Unsupported);
+        }
+        let g = geometry_for(info);
+        let mut st = Tables::new();
+        let mut win = Window::new(size as u32);
+        let mut src = Source { input: &mut input, should_abort, win: &mut win };
+        let indexed = start_scans(&mut st, &mut src, info, &g);
+        let cursors = match src.win.failure {
+            Some(failure) => return Err(failure),
+            None => indexed?,
+        };
+        let band_blocks = usize::from(g.band_block_rows) * usize::from(g.padded_cols);
+        let stride = usize::from(g.padded_cols) * 8;
+        Ok(Self {
+            input,
+            win,
+            st,
+            info: *info,
+            g,
+            cursors,
+            masks: vec![0; band_blocks],
+            coefs: vec![0; band_blocks * 64],
+            pixels: vec![0; stride * 8],
+            band: 0,
+            block_row: 0,
+            row: 0,
+            rows: 0,
+        })
     }
-    if size > MAX_FILE_BYTES {
-        return Err(ProgressiveError::Unsupported);
+
+    /// The bytes from one row of pixels to the next in the buffer of [`Self::next_block_row`].
+    fn stride(&self) -> usize {
+        usize::from(self.g.padded_cols) * 8
     }
-    let geometry = geometry_for(info);
-    let mut st = Tables::new();
-    let mut src = Source {
-        input,
-        size: size as u32,
-        should_abort,
-        failure: None,
-        buffer: [0; INPUT_BUFFER],
-        start: 0,
-        length: 0,
-    };
-    let result = decode_scans(&mut st, &mut src, info, &geometry, band);
-    match src.failure {
-        Some(failure) => Err(failure),
-        None => result,
+
+    /// Decodes the next row of blocks: its first row `y` and its number of rows (8, fewer at the
+    /// bottom), the pixels in the decoder's buffer; `None` after the last.
+    fn next_block_row(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Outcome<Option<(u16, u16)>> {
+        loop {
+            if self.band >= self.g.band_count {
+                return Ok(None);
+            }
+            let first_row = usize::from(self.band) * usize::from(self.g.band_block_rows);
+            let y = (first_row + usize::from(self.block_row)) * 8;
+            if self.block_row >= self.g.band_block_rows || y >= usize::from(self.st.height) {
+                self.band += 1;
+                self.block_row = 0;
+                continue;
+            }
+            let mut src = Source { input: &mut self.input, should_abort, win: &mut self.win };
+            let mut decoded = Ok(());
+            if self.block_row == 0 {
+                decoded = decode_band(
+                    &self.st,
+                    &mut src,
+                    &mut self.cursors,
+                    &self.g,
+                    self.band,
+                    &mut self.masks,
+                    &mut self.coefs,
+                );
+            }
+            let decoded = decoded.and_then(|()| {
+                let row = usize::from(self.block_row);
+                render_block_row(&self.st, &mut src, &self.g, row, &self.masks, &self.coefs, &mut self.pixels)
+            });
+            // A failed read or a request to stop explains whatever went wrong after it.
+            if let Some(failure) = src.win.failure {
+                return Err(failure);
+            }
+            decoded?;
+            self.block_row += 1;
+            let rows = 8.min(usize::from(self.st.height) - y) as u16;
+            return Ok(Some((y as u16, rows)));
+        }
+    }
+
+    /// After the last row: every scan must end where its data ends.
+    fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Outcome {
+        let mut src = Source { input: &mut self.input, should_abort, win: &mut self.win };
+        for (cursor, scan) in self.cursors.iter_mut().zip(&self.st.scans).take(usize::from(self.st.scan_count)) {
+            let reader = BitReader { src: &mut src, c: cursor };
+            if !reader.padding_valid()
+                || reader.c.units_remaining != 0
+                || reader.c.eobrun != 0
+                || reader.c.pos != scan.data_end
+            {
+                return Err(src.win.failure.unwrap_or(ProgressiveError::InvalidData));
+            }
+        }
+        src.win.failure.map_or(Ok(()), Err)
     }
 }
 
-fn decode_scans<R: Read + Seek>(
+impl<R: Read + Seek> RowSource for ProgressiveDecoder<R> {
+    fn info(&self) -> SourceInfo {
+        SourceInfo { width: u32::from(self.info.width), height: u32::from(self.info.height) }
+    }
+
+    fn next_row(&mut self, out: &mut [u8], should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        if self.row == self.rows {
+            let Some((_, rows)) = self.next_block_row(should_abort).map_err(progressive_error)? else {
+                return Err(ConvertError::Progressive(ProgressiveError::InvalidData));
+            };
+            (self.row, self.rows) = (0, rows);
+        }
+        let width = usize::from(self.info.width);
+        let line = &self.pixels[usize::from(self.row) * self.stride()..][..width];
+        out[..width].copy_from_slice(line);
+        self.row += 1;
+        Ok(())
+    }
+
+    fn finish(&mut self, should_abort: &mut dyn FnMut() -> bool) -> Result<(), ConvertError> {
+        ProgressiveDecoder::finish(self, should_abort).map_err(progressive_error)
+    }
+}
+
+/// The error of a conversion for an error of the decoder.
+pub(crate) fn progressive_error(error: ProgressiveError) -> ConvertError {
+    match error {
+        ProgressiveError::Aborted => ConvertError::Aborted,
+        error => ConvertError::Progressive(error),
+    }
+}
+
+/// Indexes the scans, checks them against the frame [`probe`] read and puts a cursor at the start
+/// of every one.
+fn start_scans<R: Read + Seek>(
     st: &mut Tables,
     src: &mut Source<R>,
     info: &ProgressiveInfo,
     g: &Geometry,
-    band: &mut BandSink,
-) -> Outcome {
+) -> Outcome<[Cursor; MAX_LUMA_SCANS]> {
     index_scans(st, src)?;
     if st.width != info.width
         || st.height != info.height
@@ -1282,32 +1438,10 @@ fn decode_scans<R: Read + Seek>(
             ..Default::default()
         };
     }
-
-    let band_blocks = usize::from(g.band_block_rows) * usize::from(g.padded_cols);
-    let mut masks = vec![0u64; band_blocks];
-    let mut coefs = vec![0i16; band_blocks * 64];
-    let stride = usize::from(g.padded_cols) * 8;
-    let mut pixels = vec![0u8; stride * 8];
-    for index in 0..g.band_count {
-        decode_band(st, src, &mut cursors, g, index, &mut masks, &mut coefs, &mut pixels, band)?;
-        if let Some(failure) = src.failure {
-            return Err(failure);
-        }
-    }
-    for (cursor, scan) in cursors.iter_mut().zip(&st.scans).take(usize::from(st.scan_count)) {
-        let reader = BitReader { src: &mut *src, c: cursor };
-        if !reader.padding_valid()
-            || reader.c.units_remaining != 0
-            || reader.c.eobrun != 0
-            || reader.c.pos != scan.data_end
-        {
-            return Err(ProgressiveError::InvalidData);
-        }
-    }
-    Ok(())
+    Ok(cursors)
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Advances every scan over the blocks of band `index`, leaving its coefficients in `coefs`.
 fn decode_band<R: Read + Seek>(
     st: &Tables,
     src: &mut Source<R>,
@@ -1316,8 +1450,6 @@ fn decode_band<R: Read + Seek>(
     index: u16,
     masks: &mut [u64],
     coefs: &mut [i16],
-    pixels: &mut [u8],
-    band: &mut BandSink,
 ) -> Outcome {
     masks.fill(0);
     coefs.fill(0);
@@ -1327,7 +1459,6 @@ fn decode_band<R: Read + Seek>(
         (index < masks.len() && (index + 1) * 64 <= coefs.len()).then_some((index, index * 64))
     };
     let first_row = usize::from(index) * usize::from(g.band_block_rows);
-    let quant = &st.quant[usize::from(st.comps[0].quantizer)];
 
     for (scan, cursor) in st.scans.iter().zip(cursors.iter_mut()).take(usize::from(st.scan_count)) {
         let mut input = BitReader { src: &mut *src, c: cursor };
@@ -1397,35 +1528,39 @@ fn decode_band<R: Read + Seek>(
             }
         }
     }
-    if let Some(failure) = src.failure {
-        return Err(failure);
+    match src.win.failure {
+        Some(failure) => Err(failure),
+        None => Ok(()),
     }
+}
 
-    let width = usize::from(st.width);
-    let cols_needed = width.div_ceil(8);
+/// The pixels of row `r` of blocks of the band decoded last, from its coefficients.
+fn render_block_row<R: Read + Seek>(
+    st: &Tables,
+    src: &mut Source<R>,
+    g: &Geometry,
+    r: usize,
+    masks: &[u64],
+    coefs: &[i16],
+    pixels: &mut [u8],
+) -> Outcome {
+    let padded = usize::from(g.padded_cols);
+    let quant = &st.quant[usize::from(st.comps[0].quantizer)];
+    let cols_needed = usize::from(st.width).div_ceil(8);
     let stride = padded * 8;
-    for r in 0..usize::from(g.band_block_rows) {
-        let y = (first_row + r) * 8;
-        if y >= usize::from(st.height) {
-            break;
+    for col in 0..cols_needed {
+        if !src.poll() {
+            return Err(src.input_failure());
         }
-        for col in 0..cols_needed {
-            if !src.poll() {
-                return Err(src.input_failure());
-            }
-            let Some((mask, coef)) = block_at(masks, coefs, r, col) else {
-                return Err(ProgressiveError::InvalidData);
-            };
-            let out = &mut pixels[col * 8..];
-            if masks[mask] & !1 == 0 {
-                fill_dc_block(coefs[coef], quant[0], out, stride);
-            } else {
-                idct_block(&st.basis, &coefs[coef..coef + 64], quant, out, stride);
-            }
+        let index = r * padded + col;
+        if index >= masks.len() || (index + 1) * 64 > coefs.len() {
+            return Err(ProgressiveError::InvalidData);
         }
-        let rows = 8.min(usize::from(st.height) - y) as u16;
-        if !band(y as u16, pixels, st.width, rows, stride as u16) {
-            return Err(ProgressiveError::Stopped);
+        let out = &mut pixels[col * 8..];
+        if masks[index] & !1 == 0 {
+            fill_dc_block(coefs[index * 64], quant[0], out, stride);
+        } else {
+            idct_block(&st.basis, &coefs[index * 64..index * 64 + 64], quant, out, stride);
         }
     }
     Ok(())
