@@ -289,9 +289,11 @@ struct Tables {
     /// none yet.
     approximation: [[i8; 64]; MAX_COMPONENTS],
     adobe_transform: i32,
-    pool: [HuffmanTable; TABLE_POOL],
+    /// This and `lookaheads` in blocks of their own: built inside `Tables`, their 9 KB would be on
+    /// the stack first.
+    pool: Box<[HuffmanTable]>,
     pool_used: u8,
-    lookaheads: [[u16; 256]; MAX_LOOKAHEADS],
+    lookaheads: Box<[[u16; 256]]>,
     lookaheads_used: u8,
     current: [[i8; 4]; 2],
     scans: [Scan; MAX_LUMA_SCANS],
@@ -315,9 +317,9 @@ impl Tables {
             quant_used: [false; 4],
             approximation: [[-1; 64]; MAX_COMPONENTS],
             adobe_transform: -1,
-            pool: [HuffmanTable::default(); TABLE_POOL],
+            pool: vec![HuffmanTable::default(); TABLE_POOL].into_boxed_slice(),
             pool_used: 0,
-            lookaheads: [[0; 256]; MAX_LOOKAHEADS],
+            lookaheads: vec![[0; 256]; MAX_LOOKAHEADS].into_boxed_slice(),
             lookaheads_used: 0,
             current: [[-1; 4]; 2],
             scans: [Scan::default(); MAX_LUMA_SCANS],
@@ -801,7 +803,7 @@ impl<R: Read + Seek> BitReader<'_, '_, R> {
         self.bits(1) != 0
     }
 
-    fn symbol(&mut self, table: &HuffmanTable, lookaheads: &[[u16; 256]; MAX_LOOKAHEADS]) -> i32 {
+    fn symbol(&mut self, table: &HuffmanTable, lookaheads: &[[u16; 256]]) -> i32 {
         if self.c.bit_count < 16 {
             self.fill();
         }
@@ -1135,7 +1137,10 @@ pub fn band_bytes(info: &ProgressiveInfo) -> usize {
 
 /// The memory of [`ProgressiveDecoder`] for an image: its tables and [`band_bytes`].
 pub(crate) fn progressive_decoder_bytes(info: &ProgressiveInfo) -> usize {
-    std::mem::size_of::<Tables>() + band_bytes(info)
+    std::mem::size_of::<Tables>()
+        + TABLE_POOL * std::mem::size_of::<HuffmanTable>()
+        + MAX_LOOKAHEADS * std::mem::size_of::<[u16; 256]>()
+        + band_bytes(info)
 }
 
 /// Reads the frame header: the size and components of a progressive JPEG, or why it cannot be
