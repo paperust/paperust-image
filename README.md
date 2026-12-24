@@ -124,7 +124,7 @@ The crate depends on no other Paperust repository and builds on its own, without
 checkouts. If the shared Cargo configuration is installed in the parent directory, Cargo loads
 its patches, so the other checkouts must then be present; see
 [Development setup](https://github.com/paperust/paperust#development-setup) and
-[Library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories).
+[Library repositories](https://paperust.com/developers/building/#library-repositories).
 Its tests read only its own `testdata`. paperust-gfx and paperust-app read the images and frames
 of this repository through `PAPERUST_IMAGE_DIR`.
 
@@ -190,14 +190,14 @@ Used by [paperust-gfx](https://github.com/paperust/paperust/tree/main/crates/pap
 
 ## Documentation
 
-- [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
-- [Architecture: memory](https://paperust-site.paperust.workers.dev/developers/architecture/#memory)
-- [Features: reading](https://paperust-site.paperust.workers.dev/features/#reading)
-- [Compared with other firmwares: images](https://paperust-site.paperust.workers.dev/differences/#images)
-- [Verification: snapshots](https://paperust-site.paperust.workers.dev/developers/verification/#snapshots)
-  and [fuzzing](https://paperust-site.paperust.workers.dev/developers/verification/#fuzzing)
-- [License: third-party code](https://paperust-site.paperust.workers.dev/license/#third-party-code)
-- [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
+- [Architecture: repositories](https://paperust.com/developers/architecture/#repositories)
+- [Architecture: memory](https://paperust.com/developers/architecture/#memory)
+- [Features: reading](https://paperust.com/features/#reading)
+- [Compared with other firmwares: images](https://paperust.com/differences/#images)
+- [Verification: snapshots](https://paperust.com/developers/verification/#snapshots)
+  and [fuzzing](https://paperust.com/developers/verification/#fuzzing)
+- [License: third-party code](https://paperust.com/license/#third-party-code)
+- [Building: library repositories](https://paperust.com/developers/building/#library-repositories)
 
 ## License
 
